@@ -143,6 +143,8 @@ void D2D::ClearDeviceDependentCaches() {
     }
     textFormatCache.clear();
     textFormatCacheClock = 0;
+    textLayoutCache.clear();
+    textLayoutCacheClock = 0;
   }
 }
 
@@ -205,6 +207,7 @@ void D2D::AttachWindow(HWND hwnd) {
 
 D2D::~D2D() {
   iconBitmapCache.clear();
+  textLayoutCache.clear();
   SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, swapChain, d2Factory,
                  d2Device, dc, surface, bitmap, dcompDevice, target, visual,
                  pPreeditFormat, pLabelFormat, pTextFormat, pCommentFormat,
@@ -512,6 +515,8 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
               return lhs.second.last_used < rhs.second.last_used;
             });
         textFormatCache.erase(oldest);
+        textLayoutCache.clear();
+        textLayoutCacheClock = 0;
       }
       textFormatCache[key] = {pFormat, ++textFormatCacheClock};
     }
@@ -769,66 +774,179 @@ void D2D::GetTextSize(const wstring& text,
                       size_t nCount,
                       PtTextFormat& pTextFormat,
                       LPSIZE lpSize) {
-  D2D1_SIZE_F sz;
-
-  if (!pTextFormat || nCount == 0) {
+  if (!pTextFormat || !m_pWriteFactory || nCount == 0) {
     lpSize->cx = 0;
     lpSize->cy = 0;
     return;
   }
-  ComPtr<IDWriteTextLayout> pTextLayout;
-  bool vertical_text_layout =
+  const size_t len = MIN(nCount, text.size());
+  if (len == 0) {
+    lpSize->cx = 0;
+    lpSize->cy = 0;
+    return;
+  }
+  const bool vertical_text_layout =
       (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT ||
        m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN);
-  DWRITE_FLOW_DIRECTION flow = m_style.vertical_text_left_to_right
+  const bool vertical_ltr = m_style.vertical_text_left_to_right;
+
+  TextLayoutCacheKey key{pTextFormat.Get(), text.substr(0, len),
+                         vertical_text_layout, vertical_ltr};
+  {
+    auto it = textLayoutCache.find(key);
+    if (it != textLayoutCache.end() && it->second.layout &&
+        it->second.style_max_w == m_style.max_width &&
+        it->second.style_max_h == m_style.max_height) {
+      it->second.last_used = ++textLayoutCacheClock;
+      *lpSize = it->second.measured_size;
+      return;
+    }
+  }
+
+  ComPtr<IDWriteTextLayout> pTextLayout;
+  DWRITE_FLOW_DIRECTION flow = vertical_ltr
                                    ? DWRITE_FLOW_DIRECTION_LEFT_TO_RIGHT
                                    : DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT;
   if (vertical_text_layout) {
     HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(), 0.0f,
+        key.text.c_str(), (UINT32)len, pTextFormat.Get(), 0.0f,
         (float)m_style.max_height, pTextLayout.ReleaseAndGetAddressOf()));
     HR(pTextLayout->SetReadingDirection(
         DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
     HR(pTextLayout->SetFlowDirection(flow));
-  } else
+  } else {
     HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(), (float)m_style.max_width,
-        0, pTextLayout.ReleaseAndGetAddressOf()));
+        key.text.c_str(), (UINT32)len, pTextFormat.Get(),
+        (float)m_style.max_width, 0.0f, pTextLayout.ReleaseAndGetAddressOf()));
+    HR(pTextLayout->SetReadingDirection(
+        DWRITE_READING_DIRECTION_LEFT_TO_RIGHT));
+    HR(pTextLayout->SetFlowDirection(DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM));
+  }
 
   DWRITE_TEXT_METRICS textMetrics;
   HR(pTextLayout->GetMetrics(&textMetrics));
-  sz = D2D1::SizeF(ceil(textMetrics.widthIncludingTrailingWhitespace),
-                   ceil(textMetrics.height));
-  lpSize->cx = (int)sz.width;
-  lpSize->cy = (int)sz.height;
+  SIZE measuredSize;
+  measuredSize.cx = (LONG)ceil(textMetrics.widthIncludingTrailingWhitespace);
+  measuredSize.cy = (LONG)ceil(textMetrics.height);
 
-  // Reuse the existing IDWriteTextLayout by updating max width/height instead
-  // of recreating a second layout and re-running DirectWrite font fallback.
+  float finalMaxW = 0.0f;
+  float finalMaxH = 0.0f;
   if (vertical_text_layout) {
-    float max_height = m_style.max_height == 0 ? textMetrics.height
-                                               : (float)m_style.max_height;
-    HR(pTextLayout->SetMaxWidth(textMetrics.widthIncludingTrailingWhitespace));
-    HR(pTextLayout->SetMaxHeight(max_height));
+    finalMaxW = textMetrics.widthIncludingTrailingWhitespace;
+    finalMaxH = m_style.max_height == 0 ? textMetrics.height
+                                        : (float)m_style.max_height;
   } else {
-    float max_width = m_style.max_width == 0
-                          ? textMetrics.widthIncludingTrailingWhitespace
-                          : (float)m_style.max_width;
-    HR(pTextLayout->SetMaxWidth(max_width));
-    HR(pTextLayout->SetMaxHeight(textMetrics.height));
+    finalMaxW = m_style.max_width == 0
+                    ? textMetrics.widthIncludingTrailingWhitespace
+                    : (float)m_style.max_width;
+    finalMaxH = textMetrics.height;
   }
+  HR(pTextLayout->SetMaxWidth(finalMaxW));
+  HR(pTextLayout->SetMaxHeight(finalMaxH));
 
   DWRITE_OVERHANG_METRICS overhangMetrics;
   HR(pTextLayout->GetOverhangMetrics(&overhangMetrics));
-  {
-    if (overhangMetrics.left > 0)
-      lpSize->cx += (LONG)(overhangMetrics.left + 1);
-    if (overhangMetrics.right > 0)
-      lpSize->cx += (LONG)(overhangMetrics.right + 1);
-    if (overhangMetrics.top > 0)
-      lpSize->cy += (LONG)(overhangMetrics.top + 1);
-    if (overhangMetrics.bottom > 0)
-      lpSize->cy += (LONG)(overhangMetrics.bottom + 1);
+  if (overhangMetrics.left > 0)
+    measuredSize.cx += (LONG)(overhangMetrics.left + 1);
+  if (overhangMetrics.right > 0)
+    measuredSize.cx += (LONG)(overhangMetrics.right + 1);
+  if (overhangMetrics.top > 0)
+    measuredSize.cy += (LONG)(overhangMetrics.top + 1);
+  if (overhangMetrics.bottom > 0)
+    measuredSize.cy += (LONG)(overhangMetrics.bottom + 1);
+
+  *lpSize = measuredSize;
+
+  if (textLayoutCache.size() >= kMaxTextLayoutCacheEntries) {
+    auto oldest = std::min_element(
+        textLayoutCache.begin(), textLayoutCache.end(),
+        [](const auto& lhs, const auto& rhs) {
+          return lhs.second.last_used < rhs.second.last_used;
+        });
+    textLayoutCache.erase(oldest);
   }
+  CachedTextLayout entry;
+  entry.layout = pTextLayout;
+  entry.measured_size = measuredSize;
+  entry.overhang = overhangMetrics;
+  entry.style_max_w = m_style.max_width;
+  entry.style_max_h = m_style.max_height;
+  entry.layout_max_w = finalMaxW;
+  entry.layout_max_h = finalMaxH;
+  entry.last_used = ++textLayoutCacheClock;
+  textLayoutCache[std::move(key)] = std::move(entry);
+}
+
+ComPtr<IDWriteTextLayout> D2D::GetOrCreateTextLayout(
+    const wstring& text,
+    size_t nCount,
+    PtTextFormat& pTextFormat,
+    float maxWidth,
+    float maxHeight,
+    DWRITE_OVERHANG_METRICS& outOverhang) {
+  outOverhang = {0, 0, 0, 0};
+  if (!pTextFormat || !m_pWriteFactory || nCount == 0)
+    return nullptr;
+  const size_t len = MIN(nCount, text.size());
+  if (len == 0)
+    return nullptr;
+
+  const bool vertical_text_layout =
+      (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT ||
+       m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT_FULLSCREEN);
+  const bool vertical_ltr = m_style.vertical_text_left_to_right;
+
+  TextLayoutCacheKey key{pTextFormat.Get(), text.substr(0, len),
+                         vertical_text_layout, vertical_ltr};
+  auto it = textLayoutCache.find(key);
+  if (it != textLayoutCache.end() && it->second.layout) {
+    auto& entry = it->second;
+    entry.last_used = ++textLayoutCacheClock;
+    if (entry.layout_max_w != maxWidth || entry.layout_max_h != maxHeight) {
+      entry.layout->SetMaxWidth(maxWidth);
+      entry.layout->SetMaxHeight(maxHeight);
+      entry.layout_max_w = maxWidth;
+      entry.layout_max_h = maxHeight;
+      entry.layout->GetOverhangMetrics(&entry.overhang);
+    }
+    outOverhang = entry.overhang;
+    return entry.layout;
+  }
+
+  ComPtr<IDWriteTextLayout> pTextLayout;
+  HRESULT hr = m_pWriteFactory->CreateTextLayout(
+      key.text.c_str(), (UINT32)len, pTextFormat.Get(), maxWidth, maxHeight,
+      pTextLayout.ReleaseAndGetAddressOf());
+  if (FAILED(hr) || !pTextLayout)
+    return nullptr;
+  if (vertical_text_layout) {
+    DWRITE_FLOW_DIRECTION flow = vertical_ltr
+                                     ? DWRITE_FLOW_DIRECTION_LEFT_TO_RIGHT
+                                     : DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT;
+    pTextLayout->SetReadingDirection(DWRITE_READING_DIRECTION_TOP_TO_BOTTOM);
+    pTextLayout->SetFlowDirection(flow);
+  } else {
+    pTextLayout->SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
+    pTextLayout->SetFlowDirection(DWRITE_FLOW_DIRECTION_TOP_TO_BOTTOM);
+  }
+  pTextLayout->GetOverhangMetrics(&outOverhang);
+
+  if (textLayoutCache.size() >= kMaxTextLayoutCacheEntries) {
+    auto oldest = std::min_element(
+        textLayoutCache.begin(), textLayoutCache.end(),
+        [](const auto& lhs, const auto& rhs) {
+          return lhs.second.last_used < rhs.second.last_used;
+        });
+    textLayoutCache.erase(oldest);
+  }
+  CachedTextLayout entry;
+  entry.layout = pTextLayout;
+  entry.overhang = outOverhang;
+  entry.layout_max_w = maxWidth;
+  entry.layout_max_h = maxHeight;
+  entry.last_used = ++textLayoutCacheClock;
+  textLayoutCache[std::move(key)] = std::move(entry);
+  return pTextLayout;
 }
 
 // Helper function to convert IWICBitmap to a format compatible with Direct2D

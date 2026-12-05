@@ -183,12 +183,19 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
     _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
   }
   _hasLastInputRect = false;
-  if (_EnsureServerConnected(true)) {
+  // Never trigger _Reconnect() / StartSession() during focus transitions
+  // (e.g. Alt-Tab switcher or non-typing windows with no active session).
+  if (m_client.Echo()) {
+    _serverConnected = true;
+    _lastEchoTick = now;
     m_client.ProcessKeyEvent(0);
     weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
     bool ok = m_client.GetResponseData(std::ref(parser));
     if (ok)
       _UpdateLanguageBar(_status);
+  } else {
+    _serverConnected = false;
+    _lastEchoTick = 0;
   }
   return S_OK;
 }
@@ -207,11 +214,13 @@ BOOL WeaselTSF::_InitThreadFocusSink() {
   return TRUE;
 }
 void WeaselTSF::_UninitThreadFocusSink() {
+  if (_dwThreadFocusSinkCookie == TF_INVALID_COOKIE)
+    return;
   com_ptr<ITfSource> pSource;
   if (FAILED(_pThreadMgr->QueryInterface(&pSource)))
     return;
-  if (FAILED(pSource->UnadviseSink(_dwThreadFocusSinkCookie)))
-    return;
+  pSource->UnadviseSink(_dwThreadFocusSinkCookie);
+  _dwThreadFocusSinkCookie = TF_INVALID_COOKIE;
 }
 
 STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,

@@ -93,7 +93,9 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
     return S_OK;
   }
   _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  if (*pfEaten || _IsComposing() || _status.composing ||
+      !_TryFastPathIdleUpdate())
+    _UpdateComposition(pContext);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -109,7 +111,9 @@ STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
     *pfEaten = TRUE;
   } else {
     _ProcessKeyEvent(wParam, lParam, pfEaten);
-    _UpdateComposition(pContext);
+    if (*pfEaten || _IsComposing() || _status.composing ||
+        !_TryFastPathIdleUpdate())
+      _UpdateComposition(pContext);
   }
   return S_OK;
 }
@@ -124,7 +128,9 @@ STDMETHODIMP WeaselTSF::OnTestKeyUp(ITfContext* pContext,
     return S_OK;
   }
   _ProcessKeyEvent(wParam, lParam, pfEaten);
-  _UpdateComposition(pContext);
+  if (*pfEaten || _IsComposing() || _status.composing ||
+      !_TryFastPathIdleUpdate())
+    _UpdateComposition(pContext);
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -140,7 +146,8 @@ STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* pContext,
     *pfEaten = TRUE;
   } else {
     _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (!_async_edit)
+    if (!_async_edit && (*pfEaten || _IsComposing() || _status.composing ||
+                         !_TryFastPathIdleUpdate()))
       _UpdateComposition(pContext);
   }
   return S_OK;

@@ -267,6 +267,8 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
              << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
   if (m_disabled)
     return FALSE;
+  const bool trace_timing = IsWeaselLogEnabled();
+  const ULONGLONG t0 = trace_timing ? GetTickCount64() : 0;
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
@@ -284,8 +286,21 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
       rime_api->set_option(session_id, "ascii_mode", True);
     }
   }
-  _Respond(ipc_id, eat);
-  _UpdateUI(ipc_id);
+  const ULONGLONG t1 = trace_timing ? GetTickCount64() : 0;
+  weasel::Status prefetched_status;
+  std::string prefetched_schema_id;
+  _Respond(ipc_id, eat, &prefetched_status, &prefetched_schema_id);
+  const ULONGLONG t2 = trace_timing ? GetTickCount64() : 0;
+  _UpdateUI(ipc_id, &prefetched_status, &prefetched_schema_id);
+  if (trace_timing) {
+    const ULONGLONG t3 = GetTickCount64();
+    const ULONGLONG total = t3 - t0;
+    if (total >= 30) {
+      DLOG(WARNING) << "Slow ProcessKeyEvent (" << total
+                    << "ms): rime=" << (t1 - t0) << "ms, respond=" << (t2 - t1)
+                    << "ms, ui=" << (t3 - t2) << "ms";
+    }
+  }
   m_active_session = ipc_id;
   return (BOOL)handled;
 }
@@ -533,7 +548,9 @@ bool RimeWithWeaselHandler::_IsDeployerRunning() {
   return deployer_detected;
 }
 
-void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
+void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id,
+                                      const Status* prefetched_status,
+                                      const std::string* prefetched_schema_id) {
   // if m_ui nullptr, _UpdateUI meaningless
   if (!m_ui)
     return;
@@ -546,7 +563,8 @@ void RimeWithWeaselHandler::_UpdateUI(WeaselSessionId ipc_id) {
   if (ipc_id == 0)
     weasel_status.disabled = m_disabled;
 
-  _GetStatus(weasel_status, ipc_id, weasel_context);
+  _GetStatus(weasel_status, ipc_id, weasel_context, prefetched_status,
+             prefetched_schema_id);
 
   SessionStatus& session_status = get_session_status(ipc_id);
   if (rime_api->get_option(session_id, "inline_preedit"))
@@ -780,7 +798,10 @@ inline std::string _GetLabelText(const std::vector<Text>& labels,
   return wtou8(std::wstring(buffer));
 }
 
-bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
+bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id,
+                                     EatLine eat,
+                                     Status* out_status,
+                                     std::string* out_schema_id) {
   std::wstring body;
   body.reserve(4096);
   std::vector<const char*> actions;
@@ -817,6 +838,19 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id, EatLine eat) {
         .append(L"status.schema_id=")
         .append(status.schema_id ? u8tow(status.schema_id) : std::wstring())
         .append(L"\n");
+    if (out_status) {
+      out_status->schema_name =
+          status.schema_name ? u8tow(status.schema_name) : std::wstring();
+      out_status->schema_id =
+          status.schema_id ? u8tow(status.schema_id) : std::wstring();
+      out_status->ascii_mode = !!status.is_ascii_mode;
+      out_status->composing = !!status.is_composing;
+      out_status->disabled = !!status.is_disabled;
+      out_status->full_shape = !!status.is_full_shape;
+    }
+    if (out_schema_id) {
+      *out_schema_id = status.schema_id ? status.schema_id : "";
+    }
     if (m_global_ascii_mode &&
         (session_status.status.is_ascii_mode != status.is_ascii_mode)) {
       for (auto& pair : m_session_status_map) {
@@ -1468,20 +1502,39 @@ static void _LoadAppOptions(RimeConfig* config,
 
 void RimeWithWeaselHandler::_GetStatus(Status& stat,
                                        WeaselSessionId ipc_id,
-                                       Context& ctx) {
+                                       Context& ctx,
+                                       const Status* prefetched_status,
+                                       const std::string* prefetched_schema_id) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  RIME_STRUCT(RimeStatus, status);
-  if (rime_api->get_status(session_id, &status)) {
-    std::string schema_id = "";
-    if (status.schema_id)
-      schema_id = status.schema_id;
-    stat.schema_name = u8tow(status.schema_name);
-    stat.schema_id = u8tow(status.schema_id);
-    stat.ascii_mode = !!status.is_ascii_mode;
-    stat.composing = !!status.is_composing;
-    stat.disabled = !!status.is_disabled;
-    stat.full_shape = !!status.is_full_shape;
+  std::string schema_id;
+  bool got_status = false;
+  if (prefetched_status && prefetched_schema_id &&
+      !prefetched_schema_id->empty()) {
+    stat.schema_name = prefetched_status->schema_name;
+    stat.schema_id = prefetched_status->schema_id;
+    stat.ascii_mode = prefetched_status->ascii_mode;
+    stat.composing = prefetched_status->composing;
+    stat.disabled = prefetched_status->disabled;
+    stat.full_shape = prefetched_status->full_shape;
+    schema_id = *prefetched_schema_id;
+    got_status = true;
+  } else {
+    RIME_STRUCT(RimeStatus, status);
+    if (rime_api->get_status(session_id, &status)) {
+      if (status.schema_id)
+        schema_id = status.schema_id;
+      stat.schema_name = u8tow(status.schema_name);
+      stat.schema_id = u8tow(status.schema_id);
+      stat.ascii_mode = !!status.is_ascii_mode;
+      stat.composing = !!status.is_composing;
+      stat.disabled = !!status.is_disabled;
+      stat.full_shape = !!status.is_full_shape;
+      got_status = true;
+      rime_api->free_status(&status);
+    }
+  }
+  if (got_status) {
     if (schema_id != m_last_schema_id) {
       session_status.__synced = false;
       m_last_schema_id = schema_id;
@@ -1503,7 +1556,6 @@ void RimeWithWeaselHandler::_GetStatus(Status& stat,
         }
       }
     }
-    rime_api->free_status(&status);
   }
 }
 

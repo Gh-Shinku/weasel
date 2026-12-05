@@ -118,6 +118,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
                           const std::shared_ptr<weasel::Context> context);
   void _UpdateComposition(com_ptr<ITfContext> pContext);
+  bool _TryFastPathIdleUpdate();
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
   void _SetComposition(com_ptr<ITfComposition> pComposition);
@@ -244,6 +245,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   bool _serverConnected = false;
   ULONGLONG _lastEchoTick = 0;
   ULONGLONG _lastReconnectAttemptTick = 0;
+  ULONGLONG _lastToggleRegTick = 0;
   RECT _lastInputRect = {0, 0, 0, 0};
   bool _hasLastInputRect = false;
 };

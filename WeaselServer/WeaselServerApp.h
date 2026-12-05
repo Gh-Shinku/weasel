@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <thread>
 #include <winsparkle.h>
 
 #include "WeaselTrayIcon.h"
@@ -21,34 +22,46 @@ class WeaselServerApp {
     const int show = cmd.filename().wstring() == L"WeaselDeployer.exe"
                          ? SW_HIDE
                          : SW_SHOWNORMAL;
-    return (uintptr_t)ShellExecuteW(NULL, NULL, cmd.c_str(), args.c_str(), NULL,
-                                    show) > 32;
+    std::wstring cmdStr = cmd.wstring();
+    std::thread([cmdStr = std::move(cmdStr), args, show]() {
+      ShellExecuteW(NULL, NULL, cmdStr.c_str(), args.c_str(), NULL, show);
+    }).detach();
+    return true;
   }
 
   static bool explore(const fs::path& path) {
     std::wstring quoted_path(L"\"" + path.wstring() + L"\"");
-    return (uintptr_t)ShellExecuteW(NULL, L"explore", quoted_path.c_str(), NULL,
-                                    NULL, SW_SHOWNORMAL) > 32;
+    std::thread([quoted_path = std::move(quoted_path)]() {
+      ShellExecuteW(NULL, L"explore", quoted_path.c_str(), NULL, NULL,
+                    SW_SHOWNORMAL);
+    }).detach();
+    return true;
   }
 
   static bool open(const fs::path& path) {
-    return (uintptr_t)ShellExecuteW(NULL, L"open", path.c_str(), NULL, NULL,
-                                    SW_SHOWNORMAL) > 32;
+    std::wstring pathStr = path.wstring();
+    std::thread([pathStr = std::move(pathStr)]() {
+      ShellExecuteW(NULL, L"open", pathStr.c_str(), NULL, NULL, SW_SHOWNORMAL);
+    }).detach();
+    return true;
   }
 
   static bool check_update() {
-    // when checked manually, show testing versions too
-    std::string feed_url = GetCustomResource("ManualUpdateFeedURL", "APPCAST");
-    std::wstring channel{};
-    auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
-                                 L"UpdateChannel", channel);
-    if (!ret && channel == L"testing") {
-      feed_url = GetCustomResource("TestingManualUpdateFeedURL", "APPCAST");
-    }
-    if (!feed_url.empty()) {
-      win_sparkle_set_appcast_url(feed_url.c_str());
-    }
-    win_sparkle_check_update_with_ui();
+    std::thread([]() {
+      // when checked manually, show testing versions too
+      std::string feed_url =
+          GetCustomResource("ManualUpdateFeedURL", "APPCAST");
+      std::wstring channel{};
+      auto ret = RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\Weasel",
+                                   L"UpdateChannel", channel);
+      if (!ret && channel == L"testing") {
+        feed_url = GetCustomResource("TestingManualUpdateFeedURL", "APPCAST");
+      }
+      if (!feed_url.empty()) {
+        win_sparkle_set_appcast_url(feed_url.c_str());
+      }
+      win_sparkle_check_update_with_ui();
+    }).detach();
     return true;
   }
 

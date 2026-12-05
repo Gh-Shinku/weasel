@@ -133,7 +133,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _HandleLangBarMenuSelect(UINT wID);
 
   /* IPC */
-  bool _EnsureServerConnected();
+  bool _EnsureServerConnected(bool forceEcho = false);
 
   /* UI */
   void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
@@ -241,4 +241,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   std::shared_ptr<weasel::Context> _pendingUIContext;
   weasel::Status _pendingUIStatus;
   bool _hasPendingUI = false;
+  bool _serverConnected = false;
+  ULONGLONG _lastEchoTick = 0;
+  ULONGLONG _lastReconnectAttemptTick = 0;
+  RECT _lastInputRect = {0, 0, 0, 0};
+  bool _hasLastInputRect = false;
 };

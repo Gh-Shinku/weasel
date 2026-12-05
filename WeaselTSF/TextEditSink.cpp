@@ -41,6 +41,8 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
             _EndComposition(pContext, true);
           pRangeComposition->Release();
         }
+        if (tfSelection.range)
+          tfSelection.range->Release();
       }
     }
   }

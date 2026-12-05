@@ -110,7 +110,7 @@ STDMETHODIMP WeaselTSF::Deactivate() {
 
   _UninitCompartment();
 
-  _UninitThreadMgrEventSink();
+  _UninitThreadFocusSink();
 
   _pThreadMgr = NULL;
 
@@ -162,7 +162,7 @@ STDMETHODIMP WeaselTSF::ActivateEx(ITfThreadMgr* pThreadMgr,
   if (!_InitThreadFocusSink())
     goto ExitError;
 
-  _EnsureServerConnected();
+  _EnsureServerConnected(true);
 
   return S_OK;
 
@@ -176,7 +176,8 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
                     L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
   _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
-  if (m_client.Echo()) {
+  _hasLastInputRect = false;
+  if (_EnsureServerConnected(true)) {
     m_client.ProcessKeyEvent(0);
     weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
     bool ok = m_client.GetResponseData(std::ref(parser));
@@ -237,12 +238,27 @@ void WeaselTSF::_Reconnect() {
 
 static unsigned int retry = 0;
 
-bool WeaselTSF::_EnsureServerConnected() {
+bool WeaselTSF::_EnsureServerConnected(bool forceEcho) {
+  const ULONGLONG now = GetTickCount64();
+  constexpr ULONGLONG kEchoIntervalMs = 1000;
+  if (!forceEcho && _serverConnected &&
+      (now - _lastEchoTick) < kEchoIntervalMs) {
+    return true;
+  }
   if (!m_client.Echo()) {
+    _serverConnected = false;
+    _lastEchoTick = 0;
+    constexpr ULONGLONG kReconnectCooldownMs = 500;
+    if (!forceEcho && _lastReconnectAttemptTick != 0 &&
+        (now - _lastReconnectAttemptTick) < kReconnectCooldownMs) {
+      return false;
+    }
+    _lastReconnectAttemptTick = now;
     _Reconnect();
     retry++;
     if (retry >= 6) {
       HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
+      const DWORD mutexErr = GetLastError();
       const auto count_server_process = []() -> int {
         int count = 0;
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -259,15 +275,12 @@ bool WeaselTSF::_EnsureServerConnected() {
         CloseHandle(snap);
         return count;
       };
-      if (!m_client.Echo() && GetLastError() != ERROR_ALREADY_EXISTS &&
+      if (mutexErr != ERROR_ALREADY_EXISTS && !m_client.Echo() &&
           !count_server_process()) {
         std::wstring dir = _GetRootDir();
-        std::thread th([dir, this]() {
+        std::thread th([dir]() {
           ShellExecuteW(NULL, L"open", (dir + L"\\start_service.bat").c_str(),
                         NULL, dir.c_str(), SW_HIDE);
-          // wait 500ms, then reconnect
-          std::this_thread::sleep_for(std::chrono::milliseconds(500));
-          _Reconnect();
         });
         th.detach();
       }
@@ -276,8 +289,17 @@ bool WeaselTSF::_EnsureServerConnected() {
       }
       retry = 0;
     }
-    return (m_client.Echo() != 0);
+    if (m_client.Echo()) {
+      _serverConnected = true;
+      _lastEchoTick = GetTickCount64();
+      retry = 0;
+      return true;
+    }
+    return false;
   } else {
+    _serverConnected = true;
+    _lastEchoTick = now;
+    retry = 0;
     return true;
   }
 }

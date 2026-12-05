@@ -71,19 +71,25 @@ void StandardLayout::RecalculateSizes() {
   _candidateLabelSizes.clear();
   _candidateTextSizes.clear();
   _candidateCommentSizes.clear();
-  for (size_t i = 0; i < candidates.size(); ++i) {
+  const size_t candCount = MIN(candidates.size(), (size_t)MAX_CANDIDATES_COUNT);
+  _candidateLabelSizes.reserve(candCount);
+  _candidateTextSizes.reserve(candCount);
+  _candidateCommentSizes.reserve(candCount);
+  for (size_t i = 0; i < candCount; ++i) {
     CSize labelSize(0, 0), textSize(0, 0), commentSize(0, 0);
     if (labelFontValid) {
       const auto label = FormatCandidateLabel(labels.at(i).str,
                                               _style.label_text_format.c_str());
-      _pD2D->GetTextSize(label, label.length(), _pD2D->pLabelFormat,
-                         &labelSize);
+      if (!label.empty()) {
+        _pD2D->GetTextSize(label, label.length(), _pD2D->pLabelFormat,
+                           &labelSize);
+      }
     }
-    if (textFontValid) {
+    if (textFontValid && !candidates.at(i).str.empty()) {
       _pD2D->GetTextSize(candidates.at(i).str, candidates.at(i).str.length(),
                          _pD2D->pTextFormat, &textSize);
     }
-    if (cmtFontValid) {
+    if (cmtFontValid && !comments.at(i).str.empty()) {
       _pD2D->GetTextSize(comments.at(i).str, comments.at(i).str.length(),
                          _pD2D->pCommentFormat, &commentSize);
     }
@@ -168,15 +174,15 @@ void StandardLayout::_UpdateStatusIconLayout(int* width, int* height) {
 void StandardLayout::_CalcPageIndicator(bool vertical_text_layout,
                                         int& pgw,
                                         int& pgh) {
-  CSize pgszl, pgszr;
-  if (!IsInlinePreedit()) {
-    _pD2D->GetTextSize(_pre, _pre.length(), _pD2D->pPreeditFormat, &pgszl);
-    _pD2D->GetTextSize(_next, _next.length(), _pD2D->pPreeditFormat, &pgszr);
-  }
   if (!_pageEnabled) {
     pgw = 0;
     pgh = 0;
     return;
+  }
+  CSize pgszl(0, 0), pgszr(0, 0);
+  if (!IsInlinePreedit()) {
+    pgszl = _pagePrevSize;
+    pgszr = _pageNextSize;
   }
   if (vertical_text_layout) {
     pgh = pgszl.cy + pgszr.cy + _style.hilite_spacing +
@@ -210,35 +216,55 @@ bool StandardLayout::ShouldDisplayStatusIcon() const {
 }
 
 bool StandardLayout::_IsHighlightOverCandidateWindow(const CRect& rc) {
-  if (!_pD2D || !_pD2D->d2Factory)
+  // Fast analytic rounded-rectangle containment test (avoids creating and
+  // tessellating an ID2D1PathGeometry per candidate on every keystroke).
+  if (rc.left <= _bgRect.left || rc.right >= _bgRect.right ||
+      rc.top <= _bgRect.top || rc.bottom >= _bgRect.bottom) {
+    return true;
+  }
+  const float bgLeft = (float)_bgRect.left;
+  const float bgTop = (float)_bgRect.top;
+  const float bgRight = (float)_bgRect.right;
+  const float bgBottom = (float)_bgRect.bottom;
+  float r = (float)_style.round_corner_ex;
+  if (r <= 0.0f)
     return false;
-  ComPtr<ID2D1PathGeometry> bgPathGeometry;
-  HR(_pD2D->CreateRoundedRectanglePath(_bgRect, _style.round_corner_ex,
-                                       IsToRoundStruct(), bgPathGeometry));
-  // check if the center of arcs is out of _bgRect
-  auto offset = _style.round_corner * 0.414213562f;
-  D2D1_POINT_2F lt = D2D1::Point2F(rc.left + offset, rc.top + offset);
-  D2D1_POINT_2F lb = D2D1::Point2F(rc.left + offset, rc.bottom - offset);
-  D2D1_POINT_2F rb = D2D1::Point2F(rc.right - offset, rc.bottom - offset);
-  D2D1_POINT_2F rt = D2D1::Point2F(rc.right - offset, rc.top + offset);
-  static const D2D1_MATRIX_3X2_F wtf = D2D1::Matrix3x2F::Identity();
-  static const float flatteningTolerance = 1.0f;
-  BOOL inside = FALSE;
-  bgPathGeometry->FillContainsPoint(lt, &wtf, flatteningTolerance, &inside);
-  if (!inside)
+  r = MIN(r, (bgRight - bgLeft) / 2.0f);
+  r = MIN(r, (bgBottom - bgTop) / 2.0f);
+  const float r2 = r * r;
+  auto pointInsideRoundedBg = [&](float x, float y) -> bool {
+    if (x < bgLeft || x > bgRight || y < bgTop || y > bgBottom)
+      return false;
+    float cx = 0.0f, cy = 0.0f;
+    if (x < bgLeft + r && y < bgTop + r) {
+      cx = bgLeft + r;
+      cy = bgTop + r;
+    } else if (x > bgRight - r && y < bgTop + r) {
+      cx = bgRight - r;
+      cy = bgTop + r;
+    } else if (x > bgRight - r && y > bgBottom - r) {
+      cx = bgRight - r;
+      cy = bgBottom - r;
+    } else if (x < bgLeft + r && y > bgBottom - r) {
+      cx = bgLeft + r;
+      cy = bgBottom - r;
+    } else {
+      return true;
+    }
+    const float dx = x - cx;
+    const float dy = y - cy;
+    return (dx * dx + dy * dy) <= r2;
+  };
+  const float offset = _style.round_corner * 0.414213562f;
+  if (!pointInsideRoundedBg(rc.left + offset, rc.top + offset))
     return true;
-  bgPathGeometry->FillContainsPoint(lb, &wtf, flatteningTolerance, &inside);
-  if (!inside)
+  if (!pointInsideRoundedBg(rc.left + offset, rc.bottom - offset))
     return true;
-  bgPathGeometry->FillContainsPoint(rb, &wtf, flatteningTolerance, &inside);
-  if (!inside)
+  if (!pointInsideRoundedBg(rc.right - offset, rc.bottom - offset))
     return true;
-  bgPathGeometry->FillContainsPoint(rt, &wtf, flatteningTolerance, &inside);
-  if (!inside)
+  if (!pointInsideRoundedBg(rc.right - offset, rc.top + offset))
     return true;
-  // check if the rc out of _bgRect
-  return (rc.left <= _bgRect.left || rc.right >= _bgRect.right ||
-          rc.top <= _bgRect.top || rc.bottom >= _bgRect.bottom);
+  return false;
 }
 
 void StandardLayout::_PrepareRoundInfo() {

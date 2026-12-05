@@ -192,6 +192,8 @@ struct D2D {
   float m_dpiY;
   float m_dpiScaleFontPoint;
   float m_dpiScaleLayout;
+  UINT m_swapChainWidth = 0;
+  UINT m_swapChainHeight = 0;
 
  private:
   D2D* m_nextDeferred = nullptr;

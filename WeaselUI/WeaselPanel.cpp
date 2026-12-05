@@ -940,8 +940,14 @@ void WeaselPanel::_Reposition(bool adj) {
   if (y < rcWorkArea.top)
     y = rcWorkArea.top;
   m_inputPos.bottom = y;
-  SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0,
-               SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
+  const bool alreadyTopmost =
+      (::GetWindowLongPtr(m_hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  if (rcWindow.left != x || rcWindow.top != y || !alreadyTopmost) {
+    UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW;
+    if (alreadyTopmost)
+      flags |= SWP_NOZORDER;
+    SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0, flags);
+  }
 }
 
 static HBITMAP CopyDCToBitmap(HDC hDC, LPRECT lpRect) {

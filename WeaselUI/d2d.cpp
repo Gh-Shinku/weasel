@@ -155,6 +155,8 @@ void D2D::ReleaseWindowResources() {
   visual.Reset();
   target.Reset();
   swapChain.Reset();
+  m_swapChainWidth = 0;
+  m_swapChainHeight = 0;
   m_hWnd = nullptr;
 }
 
@@ -264,8 +266,12 @@ void D2D::InitDirect2D() {
   if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) {
     return;
   }
-  description.Width = rect.right - rect.left;
-  description.Height = rect.bottom - rect.top;
+  auto align_dim = [](UINT v) -> UINT {
+    constexpr UINT kAlign = 64;
+    return ((v + kAlign - 1) / kAlign) * kAlign;
+  };
+  description.Width = align_dim(static_cast<UINT>(rect.right - rect.left));
+  description.Height = align_dim(static_cast<UINT>(rect.bottom - rect.top));
 
   hr = dxFactory->CreateSwapChainForComposition(
       dxgiDevice.Get(), &description, nullptr,
@@ -274,6 +280,8 @@ void D2D::InitDirect2D() {
     DEBUG << "CreateSwapChainForComposition failed: " << HRESULTToString(hr);
     return;
   }
+  m_swapChainWidth = description.Width;
+  m_swapChainHeight = description.Height;
 
   // Retrieve the swap chain's back buffer
   hr = swapChain->GetBuffer(
@@ -342,6 +350,20 @@ bool D2D::OnResize(UINT width, UINT height) {
     InitDirect2D();
     return IsReady();
   }
+  auto align_dim = [](UINT v) -> UINT {
+    constexpr UINT kAlign = 64;
+    return ((v + kAlign - 1) / kAlign) * kAlign;
+  };
+  const UINT alignedW = align_dim(width);
+  const UINT alignedH = align_dim(height);
+  // Skip ResizeBuffers when the existing swap chain already fits the client
+  // size and is not excessively oversized (DirectComposition clips 1:1 to the
+  // HWND client rect and DoPaint clears to transparent).
+  if (width <= m_swapChainWidth && height <= m_swapChainHeight &&
+      m_swapChainWidth <= alignedW + 256 &&
+      m_swapChainHeight <= alignedH + 256) {
+    return true;
+  }
   // Rebuild at the current client size, then let the caller paint on success.
   auto recover = [this](HRESULT result, const char* operation) {
     DEBUG << operation << " failed: " << HRESULTToString(result);
@@ -353,8 +375,8 @@ bool D2D::OnResize(UINT width, UINT height) {
   bitmap.Reset();
   surface.Reset();
   // Resize the swap chain
-  HRESULT hr =
-      swapChain->ResizeBuffers(2, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+  HRESULT hr = swapChain->ResizeBuffers(2, alignedW, alignedH,
+                                        DXGI_FORMAT_B8G8R8A8_UNORM, 0);
   if (hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_REMOVED) {
     DEBUG << "Device lost during ResizeBuffers: " << HRESULTToString(hr);
     // attempt device recovery
@@ -365,6 +387,8 @@ bool D2D::OnResize(UINT width, UINT height) {
   // A graphics failure must not escape the TSF callback as a C++ exception.
   if (FAILED(hr))
     return recover(hr, "ResizeBuffers");
+  m_swapChainWidth = alignedW;
+  m_swapChainHeight = alignedH;
   // Retrieve the new swap chain's back buffer
   hr = swapChain->GetBuffer(
       0, __uuidof(surface.Get()),

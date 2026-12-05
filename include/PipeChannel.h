@@ -40,6 +40,16 @@ class PipeChannelBase {
   HANDLE _ConnectServerPipe(std::wstring& pn);
   inline bool _Invalid(HANDLE p) const { return p == INVALID_HANDLE_VALUE; }
 
+  static void _CleanupPipeHandle(HANDLE* p) {
+    if (p) {
+      if (*p != INVALID_HANDLE_VALUE) {
+        DisconnectNamedPipe(*p);
+        CloseHandle(*p);
+      }
+      delete p;
+    }
+  }
+
   HANDLE* _GetPipeHandle() const {
     if (!hpipe_ptr.get()) {
       hpipe_ptr.reset(new HANDLE(INVALID_HANDLE_VALUE));
@@ -128,7 +138,8 @@ class PipeChannel : public PipeChannelBase {
     auto ctx = _GetContext();
     ctx->has_body = false;
     if (ctx->write_stream != nullptr) {
-      ctx->write_stream.reset(nullptr);
+      ctx->write_stream->clear();
+      ctx->write_stream->seekp(0);
     }
   }
 
@@ -168,8 +179,18 @@ class PipeChannel : public PipeChannelBase {
     try {
       _WritePipe(pipe, data_sz, pbuff);
     } catch (...) {
-      _Reconnect();
-      _WritePipe(_GetPipeHandle(), data_sz, pbuff);
+      if (pipe == *_GetPipeHandle()) {
+        _Reconnect();
+        HANDLE new_pipe = *_GetPipeHandle();
+        if (_Invalid(new_pipe)) {
+          ClearBufferStream();
+          throw;
+        }
+        _WritePipe(new_pipe, data_sz, pbuff);
+      } else {
+        ClearBufferStream();
+        throw;
+      }
     }
     ClearBufferStream();
   }
@@ -185,7 +206,6 @@ class PipeChannel : public PipeChannelBase {
     auto ctx = _GetContext();
     if (ctx->write_stream == nullptr) {
       char* pbuff = (char*)ctx->buffer.get() + _MsgSize;
-      memset(pbuff, 0, buff_size - _MsgSize);
       ctx->write_stream =
           std::make_unique<Stream>((wchar_t*)pbuff, _SendBufferSizeW());
     }

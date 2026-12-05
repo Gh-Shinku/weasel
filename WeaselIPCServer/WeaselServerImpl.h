@@ -105,6 +105,7 @@ class ServerImpl : public CWindowImpl<ServerImpl, CWindow, ServerWinTraits>
   std::map<UINT, CommandHandler> m_MenuHandlers;
   std::function<void()> m_trayRefreshCallback;
   HMODULE m_hUser32Module;
+  BOOL(WINAPI* m_pfnPhysicalToLogicalPointForPerMonitorDPI)(HWND, LPPOINT);
   SecurityAttribute sa;
   BOOL m_darkMode;
 };

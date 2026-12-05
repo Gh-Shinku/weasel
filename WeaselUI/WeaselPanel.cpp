@@ -59,11 +59,15 @@ wstring FormatCandidateLabel(const wstring& label, const wchar_t* format) {
 void LoadIconIfNeed(wstring& oicofile,
                     const wstring& icofile,
                     HICON& hIcon,
-                    UINT id) {
+                    UINT id,
+                    an<D2D> pD2D) {
   if (oicofile == icofile)
     return;
-  if (!oicofile.empty() && hIcon)
+  if (!oicofile.empty() && hIcon) {
+    if (pD2D)
+      pD2D->iconBitmapCache.erase(hIcon);
     DestroyIcon(hIcon);
+  }
   oicofile = icofile;
   const int STATUS_ICON_SIZE = GetSystemMetrics(SM_CXICON);
   HINSTANCE hInstance = GetModuleHandle(NULL);
@@ -338,6 +342,13 @@ void WeaselPanel::Refresh() {
   if (m_ostyle != m_style) {
     if (!m_style.font_face.empty())
       m_pD2D->InitDirectWriteResources();
+#define LOADICON(x, icon, id) \
+  LoadIconIfNeed(m_##x, m_style.##x, icon, id, m_pD2D)
+    LOADICON(current_ascii_icon, m_iconAlpha, IDI_EN);
+    LOADICON(current_zhung_icon, m_iconEnabled, IDI_ZH);
+    LOADICON(current_full_icon, m_iconFull, IDI_FULL_SHAPE);
+    LOADICON(current_half_icon, m_iconHalf, IDI_HALF_SHAPE);
+#undef LOADICON
     m_ostyle = m_style;
   } else if (!m_style.font_face.empty() && !m_pD2D->pTextFormat) {
     m_pD2D->InitDirectWriteResources();
@@ -430,6 +441,13 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
     m_pD2D->AttachWindow(m_hWnd);
     if (!m_style.font_face.empty())
       m_pD2D->InitDirectWriteResources();
+#define LOADICON(x, icon, id) \
+  LoadIconIfNeed(m_##x, m_style.##x, icon, id, m_pD2D)
+    LOADICON(current_ascii_icon, m_iconAlpha, IDI_EN);
+    LOADICON(current_zhung_icon, m_iconEnabled, IDI_ZH);
+    LOADICON(current_full_icon, m_iconFull, IDI_FULL_SHAPE);
+    LOADICON(current_half_icon, m_iconHalf, IDI_HALF_SHAPE);
+#undef LOADICON
     m_ostyle = m_style;
   }
   return !!m_hWnd;
@@ -511,13 +529,6 @@ void WeaselPanel::DoPaint() {
     }
     if (m_layout->ShouldDisplayStatusIcon()) {
       ComPtr<ID2D1Bitmap1> pBitmap;
-#define LOADICON(x, icon, id) LoadIconIfNeed(m_##x, m_style.##x, icon, id)
-      LOADICON(current_ascii_icon, m_iconAlpha, IDI_EN);
-      LOADICON(current_zhung_icon, m_iconEnabled, IDI_ZH);
-      LOADICON(current_full_icon, m_iconFull, IDI_FULL_SHAPE);
-      LOADICON(current_half_icon, m_iconHalf, IDI_HALF_SHAPE);
-#undef LOADICON
-
       HICON& ico =
           m_status.disabled ? m_iconDisabled
           : m_status.ascii_mode

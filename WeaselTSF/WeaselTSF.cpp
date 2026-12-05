@@ -172,10 +172,16 @@ ExitError:
 }
 
 STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
-  std::wstring _ToggleImeOnOpenClose{};
-  RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
-                    L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
-  _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+  const ULONGLONG now = GetTickCount64();
+  constexpr ULONGLONG kToggleRegRefreshMs = 5000;
+  if (_lastToggleRegTick == 0 ||
+      (now - _lastToggleRegTick) >= kToggleRegRefreshMs) {
+    _lastToggleRegTick = now;
+    std::wstring _ToggleImeOnOpenClose{};
+    RegGetStringValue(HKEY_CURRENT_USER, L"Software\\Rime\\weasel",
+                      L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
+    _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
+  }
   _hasLastInputRect = false;
   if (_EnsureServerConnected(true)) {
     m_client.ProcessKeyEvent(0);

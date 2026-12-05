@@ -245,6 +245,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   bool _serverConnected = false;
   ULONGLONG _lastEchoTick = 0;
   ULONGLONG _lastReconnectAttemptTick = 0;
+  ULONGLONG _lastToggleRegTick = 0;
   RECT _lastInputRect = {0, 0, 0, 0};
   bool _hasLastInputRect = false;
 };

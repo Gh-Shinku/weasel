@@ -129,6 +129,13 @@ struct D2D {
                    size_t nCount,
                    PtTextFormat& pTextFormat,
                    LPSIZE lpSize);
+  ComPtr<IDWriteTextLayout> GetOrCreateTextLayout(
+      const wstring& text,
+      size_t nCount,
+      PtTextFormat& pTextFormat,
+      float maxWidth,
+      float maxHeight,
+      DWRITE_OVERHANG_METRICS& outOverhang);
   void SetFontFallback(PtTextFormat textFormat,
                        const std::vector<std::wstring>& fontVector);
   void ParseFontFace(const std::wstring& fontFaceStr,
@@ -179,6 +186,41 @@ struct D2D {
   static constexpr size_t kMaxTextFormatCacheEntries = 32;
   std::map<std::wstring, CachedTextFormat> textFormatCache;
   uint64_t textFormatCacheClock = 0;
+
+  struct TextLayoutCacheKey {
+    IDWriteTextFormat1* format;
+    std::wstring text;
+    bool vertical;
+    bool vertical_ltr;
+
+    bool operator==(const TextLayoutCacheKey& o) const {
+      return format == o.format && vertical == o.vertical &&
+             vertical_ltr == o.vertical_ltr && text == o.text;
+    }
+  };
+  struct TextLayoutCacheKeyHash {
+    size_t operator()(const TextLayoutCacheKey& k) const {
+      size_t h = std::hash<void*>()(k.format);
+      h ^= std::hash<std::wstring>()(k.text) + 0x9e3779b9 + (h << 6) + (h >> 2);
+      h ^= (static_cast<size_t>(k.vertical) << 1) |
+           static_cast<size_t>(k.vertical_ltr);
+      return h;
+    }
+  };
+  struct CachedTextLayout {
+    ComPtr<IDWriteTextLayout> layout;
+    SIZE measured_size = {0, 0};
+    DWRITE_OVERHANG_METRICS overhang = {0, 0, 0, 0};
+    int style_max_w = -1;
+    int style_max_h = -1;
+    float layout_max_w = -1.0f;
+    float layout_max_h = -1.0f;
+    uint64_t last_used = 0;
+  };
+  static constexpr size_t kMaxTextLayoutCacheEntries = 128;
+  std::unordered_map<TextLayoutCacheKey, CachedTextLayout, TextLayoutCacheKeyHash>
+      textLayoutCache;
+  uint64_t textLayoutCacheClock = 0;
   std::mutex cacheMutex;
   // clear caches that depend on device/context
   void ClearDeviceDependentCaches();
@@ -192,6 +234,8 @@ struct D2D {
   float m_dpiY;
   float m_dpiScaleFontPoint;
   float m_dpiScaleLayout;
+  UINT m_swapChainWidth = 0;
+  UINT m_swapChainHeight = 0;
 
  private:
   D2D* m_nextDeferred = nullptr;

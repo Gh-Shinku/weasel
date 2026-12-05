@@ -161,13 +161,13 @@ STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
 }
 
 STDMETHODIMP CCandidateList::Finalize(void) {
-  Destroy();
+  Show(FALSE);
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::Abort(void) {
   _tsf->_AbortComposition(true);
-  Destroy();
+  Show(FALSE);
   return S_OK;
 }
 
@@ -336,7 +336,8 @@ void CCandidateList::EndUI() {
       emgr->EndUIElement(uiid);
   }
   _uiStarted = false;
-  _DisposeUIWindow();
+  if (_ui)
+    _ui->Hide();
 }
 
 com_ptr<ITfContext> CCandidateList::GetContextDocument() {

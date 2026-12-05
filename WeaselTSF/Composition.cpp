@@ -443,7 +443,7 @@ void WeaselTSF::_AbortComposition(bool clear) {
     _cand->EndUI();
   }
   _committed = TRUE;
-  _cand->Destroy();
+  _cand->Show(FALSE);
 }
 
 void WeaselTSF::_FinalizeComposition() {

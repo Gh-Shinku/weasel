@@ -67,7 +67,7 @@ void PipeChannelBase::_Reconnect() {
 
 HANDLE PipeChannelBase::_TryConnect() {
   auto pipe = ::CreateFile(pname.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                           OPEN_EXISTING, 0, NULL);
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
   if (!_Invalid(pipe)) {
     // connected to the pipe
     return pipe;
@@ -78,9 +78,42 @@ HANDLE PipeChannelBase::_TryConnect() {
   return INVALID_HANDLE_VALUE;
 }
 
+static constexpr DWORD kClientIoTimeoutMs = 200;
+
 size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
-  DWORD lwritten;
-  if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
+  DWORD lwritten = 0;
+  HANDLE* client_pipe = _GetPipeHandle();
+  if (client_pipe && pipe == *client_pipe) {
+    auto ctx = _GetContext();
+    OVERLAPPED ov{};
+    ov.hEvent = ctx->io_event;
+    if (ov.hEvent)
+      ::ResetEvent(ov.hEvent);
+    BOOL ok = ::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, &ov);
+    if (!ok) {
+      DWORD err = ::GetLastError();
+      if (err != ERROR_IO_PENDING) {
+        _ThrowCode(err);
+      }
+      DWORD wait = ::WaitForSingleObject(ov.hEvent, kClientIoTimeoutMs);
+      if (wait != WAIT_OBJECT_0) {
+        ::CancelIoEx(pipe, &ov);
+        DWORD dummy = 0;
+        ::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+        _FinalizePipe(*client_pipe);
+        _ThrowCode(static_cast<DWORD>(ERROR_TIMEOUT));
+      }
+      if (!::GetOverlappedResult(pipe, &ov, &lwritten, FALSE)) {
+        _ThrowLastError;
+      }
+    }
+    if (lwritten <= 0) {
+      _ThrowCode(static_cast<DWORD>(ERROR_WRITE_FAULT));
+    }
+    return lwritten;
+  }
+  if (!::WriteFile(pipe, b, static_cast<DWORD>(s), &lwritten, NULL) ||
+      lwritten <= 0) {
     _ThrowLastError;
   }
   return lwritten;
@@ -95,18 +128,54 @@ void PipeChannelBase::_FinalizePipe(HANDLE& p) {
 }
 
 void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
-  DWORD lread;
-  BOOL success = ::ReadFile(pipe, msg, rec_len, &lread, NULL);
-  if (!success) {
-    _ThrowIfNot(ERROR_MORE_DATA);
+  DWORD lread = 0;
+  HANDLE* client_pipe = _GetPipeHandle();
+  const bool is_client = (client_pipe && pipe == *client_pipe);
 
+  auto read_with_optional_timeout = [&](LPVOID dst, DWORD len,
+                                        DWORD& out_read) -> DWORD {
+    if (!is_client) {
+      if (::ReadFile(pipe, dst, len, &out_read, NULL))
+        return ERROR_SUCCESS;
+      return ::GetLastError();
+    }
+    auto ctx = _GetContext();
+    OVERLAPPED ov{};
+    ov.hEvent = ctx->io_event;
+    if (ov.hEvent)
+      ::ResetEvent(ov.hEvent);
+    if (::ReadFile(pipe, dst, len, &out_read, &ov))
+      return ERROR_SUCCESS;
+    DWORD err = ::GetLastError();
+    if (err != ERROR_IO_PENDING)
+      return err;
+    DWORD wait = ::WaitForSingleObject(ov.hEvent, kClientIoTimeoutMs);
+    if (wait != WAIT_OBJECT_0) {
+      ::CancelIoEx(pipe, &ov);
+      DWORD dummy = 0;
+      ::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+      _FinalizePipe(*client_pipe);
+      return ERROR_TIMEOUT;
+    }
+    if (::GetOverlappedResult(pipe, &ov, &out_read, FALSE))
+      return ERROR_SUCCESS;
+    return ::GetLastError();
+  };
+
+  DWORD err =
+      read_with_optional_timeout(msg, static_cast<DWORD>(rec_len), lread);
+  if (err != ERROR_SUCCESS) {
+    if (err != ERROR_MORE_DATA) {
+      _ThrowCode(err);
+    }
     auto ctx = _GetContext();
     char* buf = ctx->buffer.get();
     const size_t max_read =
         buff_size > sizeof(wchar_t) ? (buff_size - sizeof(wchar_t)) : buff_size;
-    success = ::ReadFile(pipe, buf, max_read, &lread, NULL);
-    if (!success) {
-      _ThrowLastError;
+    DWORD body_err =
+        read_with_optional_timeout(buf, static_cast<DWORD>(max_read), lread);
+    if (body_err != ERROR_SUCCESS) {
+      _ThrowCode(body_err);
     }
     if (buff_size >= sizeof(wchar_t)) {
       size_t term_pos = (lread < max_read) ? lread : max_read;

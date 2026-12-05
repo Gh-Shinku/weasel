@@ -15,10 +15,19 @@ class PipeChannelBase {
   struct ChannelContext {
     std::unique_ptr<char[]> buffer;
     std::unique_ptr<Stream> write_stream;
+    HANDLE io_event;
     bool has_body;
 
     ChannelContext(size_t bs)
-        : buffer(std::make_unique<char[]>(bs)), has_body(false) {}
+        : buffer(std::make_unique<char[]>(bs)),
+          io_event(::CreateEventW(NULL, TRUE, FALSE, NULL)),
+          has_body(false) {}
+    ~ChannelContext() {
+      if (io_event) {
+        ::CloseHandle(io_event);
+        io_event = NULL;
+      }
+    }
   };
 
   PipeChannelBase(std::wstring&& pn_cmd, size_t bs, SECURITY_ATTRIBUTES* s);
@@ -178,8 +187,8 @@ class PipeChannel : public PipeChannelBase {
 
     try {
       _WritePipe(pipe, data_sz, pbuff);
-    } catch (...) {
-      if (pipe == *_GetPipeHandle()) {
+    } catch (DWORD err) {
+      if (pipe == *_GetPipeHandle() && err != ERROR_TIMEOUT) {
         _Reconnect();
         HANDLE new_pipe = *_GetPipeHandle();
         if (_Invalid(new_pipe)) {
@@ -191,6 +200,9 @@ class PipeChannel : public PipeChannelBase {
         ClearBufferStream();
         throw;
       }
+    } catch (...) {
+      ClearBufferStream();
+      throw;
     }
     ClearBufferStream();
   }

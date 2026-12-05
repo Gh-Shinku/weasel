@@ -406,6 +406,27 @@ void WeaselTSF::_UpdateComposition(com_ptr<ITfContext> pContext) {
   _async_edit = !!(hr == TF_S_ASYNC);
 }
 
+bool WeaselTSF::_TryFastPathIdleUpdate() {
+  std::wstring commit;
+  weasel::Config config;
+  weasel::Context context;
+  weasel::Status new_status = _status;
+  weasel::ResponseParser parser(&commit, &context, &new_status, &config,
+                                &_cand->style());
+  bool ok = m_client.GetResponseData(std::ref(parser));
+  if (!ok) {
+    _committed = FALSE;
+    return true;
+  }
+  if (!commit.empty() || new_status.composing || !context.empty()) {
+    return false;
+  }
+  _status = new_status;
+  _committed = FALSE;
+  _UpdateLanguageBar(_status);
+  return true;
+}
+
 /* Composition State */
 STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
                                                 ITfComposition* pComposition) {

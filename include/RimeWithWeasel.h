@@ -2,19 +2,16 @@
 #include <WeaselIPC.h>
 #include <WeaselUI.h>
 #include <map>
+#include <unordered_map>
 #include <string>
+#include <cstring>
 #include <mutex>
 
 #include <rime_api.h>
 
 struct CaseInsensitiveCompare {
   bool operator()(const std::string& str1, const std::string& str2) const {
-    std::string str1Lower, str2Lower;
-    std::transform(str1.begin(), str1.end(), std::back_inserter(str1Lower),
-                   [](char c) { return std::tolower(c); });
-    std::transform(str2.begin(), str2.end(), std::back_inserter(str2Lower),
-                   [](char c) { return std::tolower(c); });
-    return str1Lower < str2Lower;
+    return _stricmp(str1.c_str(), str2.c_str()) < 0;
   }
 };
 
@@ -92,7 +89,8 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   void _UpdateInlinePreeditStatus(WeaselSessionId ipc_id);
 
   RimeSessionId to_session_id(WeaselSessionId ipc_id) {
-    return m_session_status_map[ipc_id].session_id;
+    auto it = m_session_status_map.find(ipc_id);
+    return it != m_session_status_map.end() ? it->second.session_id : 0;
   }
   SessionStatus& get_session_status(WeaselSessionId ipc_id) {
     return m_session_status_map[ipc_id];
@@ -121,6 +119,15 @@ class RimeWithWeaselHandler : public weasel::RequestHandler {
   static std::string m_message_label;
   static std::string m_option_name;
   static std::mutex m_notifier_mutex;
+  struct CachedSchemaSettings {
+    weasel::UIStyle style;
+    std::map<std::string, bool> show_notifications;
+    bool has_inline_preedit = false;
+    bool inline_preedit = false;
+  };
+  std::unordered_map<std::string, CachedSchemaSettings> m_schema_settings_cache;
+  ULONGLONG m_last_cleanup_tick = 0;
+
   SessionStatusMap m_session_status_map;
   bool m_current_dark_mode;
   bool m_global_ascii_mode;

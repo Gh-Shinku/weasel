@@ -42,7 +42,11 @@ void WeaselTrayIcon::RequestRefresh() {
   if (!m_refresh_enabled) {
     return;
   }
-  m_pending_state = WeaselTrayIconState::From(m_style, m_status);
+  WeaselTrayIconState new_state = WeaselTrayIconState::From(m_style, m_status);
+  if (m_pending_state.valid && new_state == m_pending_state) {
+    return;
+  }
+  m_pending_state = std::move(new_state);
   if (m_refresh_pending) {
     return;
   }
@@ -92,17 +96,10 @@ void WeaselTrayIcon::Refresh(const WeaselTrayIconState& state) {
   WeaselTrayMode mode = state.disabled     ? DISABLED
                         : state.ascii_mode ? ASCII
                                            : ZHUNG;
-  /* change icon, when
-          1,mode changed
-          2,icon changed
-          3,both m_schema_zhung_icon and state.current_zhung_icon empty(for
-     initialize) 4,both m_schema_ascii_icon and state.current_ascii_icon
-     empty(for initialize)
-  */
+  /* change icon when mode or custom icon path changed (m_mode starts as
+     INITIAL, so the first refresh always loads the initial icon) */
   if (mode != m_mode || m_schema_zhung_icon != state.current_zhung_icon ||
-      (m_schema_zhung_icon.empty() && state.current_zhung_icon.empty()) ||
-      m_schema_ascii_icon != state.current_ascii_icon ||
-      (m_schema_ascii_icon.empty() && state.current_ascii_icon.empty())) {
+      m_schema_ascii_icon != state.current_ascii_icon) {
     ShowIcon();
     m_mode = mode;
     m_schema_zhung_icon = state.current_zhung_icon;

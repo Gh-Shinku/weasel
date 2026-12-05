@@ -17,7 +17,8 @@
 using namespace weasel;
 
 static RimeApi* rime_api;
-WeaselSessionId _GenerateNewWeaselSessionId(SessionStatusMap sm, DWORD pid) {
+WeaselSessionId _GenerateNewWeaselSessionId(const SessionStatusMap& sm,
+                                            DWORD pid) {
   if (sm.empty())
     return (WeaselSessionId)(pid + 1);
   return (WeaselSessionId)(sm.rbegin()->first + 1);
@@ -68,17 +69,10 @@ void _LoadAppOptions(RimeConfig* config, AppOptionsByAppName& app_options);
 
 void _RefreshTrayIcon(const RimeSessionId session_id,
                       const std::function<void()> _UpdateUICallback) {
-  // Dangerous, don't touch
-  static char app_name[256] = {0};
-  auto ret = rime_api->get_property(session_id, "client_app", app_name,
-                                    sizeof(app_name) - 1);
-  if (!ret || u8tow(app_name) == std::wstring(L"explorer.exe"))
-    boost::thread th([=]() {
-      ::Sleep(100);
-      if (_UpdateUICallback)
-        _UpdateUICallback();
-    });
-  else if (_UpdateUICallback)
+  // WeaselTrayIcon::RequestRefresh() already posts asynchronously to the
+  // server message thread without holding g_api_mutex, so no helper thread
+  // or Sleep(100) is needed.
+  if (_UpdateUICallback)
     _UpdateUICallback();
 }
 
@@ -146,12 +140,14 @@ void RimeWithWeaselHandler::Initialize() {
     rime_api->config_close(&config);
   }
   m_last_schema_id.clear();
+  m_schema_settings_cache.clear();
 }
 
 void RimeWithWeaselHandler::Finalize() {
   m_active_session = 0;
   m_disabled = true;
   m_session_status_map.clear();
+  m_schema_settings_cache.clear();
   LOG(INFO) << "Finalizing la rime.";
   rime_api->finalize();
 }
@@ -248,6 +244,7 @@ void RimeWithWeaselHandler::UpdateColorTheme(BOOL darkMode) {
     }
     rime_api->config_close(&config);
   }
+  m_schema_settings_cache.clear();
 
   for (auto& pair : m_session_status_map) {
     RIME_STRUCT(RimeStatus, status);
@@ -359,8 +356,22 @@ void RimeWithWeaselHandler::FocusOut(DWORD param, WeaselSessionId ipc_id) {
   if (m_ui)
     m_ui->Hide();
   m_active_session = 0;
-  if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions))
-    rime_api->cleanup_stale_sessions();
+  if (!m_disabled && RIME_API_AVAILABLE(rime_api, cleanup_stale_sessions)) {
+    const ULONGLONG now = GetTickCount64();
+    constexpr ULONGLONG kCleanupIntervalMs = 60000;
+    if (now - m_last_cleanup_tick >= kCleanupIntervalMs) {
+      m_last_cleanup_tick = now;
+      rime_api->cleanup_stale_sessions();
+      for (auto it = m_session_status_map.begin();
+           it != m_session_status_map.end();) {
+        if (it->first != 0 && !rime_api->find_session(it->second.session_id)) {
+          it = m_session_status_map.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+  }
 }
 
 void RimeWithWeaselHandler::UpdateInputPosition(RECT const& rc,
@@ -564,6 +575,13 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
     const std::string& schema_id) {
   if (!m_ui)
     return;
+  auto cached_it = m_schema_settings_cache.find(schema_id);
+  if (cached_it != m_schema_settings_cache.end()) {
+    m_show_notifications = cached_it->second.show_notifications;
+    m_ui->style() = cached_it->second.style;
+    get_session_status(ipc_id).style = cached_it->second.style;
+    return;
+  }
   RimeConfig config;
   if (!rime_api->schema_open(schema_id.c_str(), &config))
     return;
@@ -597,10 +615,10 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
     update_color_scheme();
   // load schema icon start
   {
-    const auto load_icon = [](RimeConfig& config, const char* key1,
-                              const char* key2) {
-      const auto user_dir = WeaselUserDataPath();
-      const auto shared_dir = WeaselSharedDataPath();
+    const auto user_dir = WeaselUserDataPath();
+    const auto shared_dir = WeaselSharedDataPath();
+    const auto load_icon = [&](RimeConfig& config, const char* key1,
+                               const char* key2) {
       const int BUF_SIZE = 255;
       char buffer[BUF_SIZE + 1] = {0};
       if (rime_api->config_get_string(&config, key1, buffer, BUF_SIZE) ||
@@ -621,6 +639,15 @@ void RimeWithWeaselHandler::_LoadSchemaSpecificSettings(
     style.current_half_icon = load_icon(config, "schema/half_icon", NULL);
   }
   // load schema icon end
+  CachedSchemaSettings cached;
+  cached.style = style;
+  cached.show_notifications = m_show_notifications;
+  Bool inline_val = False;
+  if (rime_api->config_get_bool(&config, "style/inline_preedit", &inline_val)) {
+    cached.has_inline_preedit = true;
+    cached.inline_preedit = !!inline_val;
+  }
+  m_schema_settings_cache.emplace(schema_id, std::move(cached));
   rime_api->config_close(&config);
 }
 
@@ -628,7 +655,7 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
                                                      bool ignore_app_name) {
   SessionStatus& session_status = get_session_status(ipc_id);
   RimeSessionId session_id = session_status.session_id;
-  static char _app_name[50];
+  char _app_name[256] = {0};
   rime_api->get_property(session_id, "client_app", _app_name,
                          sizeof(_app_name) - 1);
   std::string app_name(_app_name);
@@ -654,18 +681,26 @@ void RimeWithWeaselHandler::_LoadAppInlinePreeditSet(WeaselSessionId ipc_id,
   }
   if (!found) {
     session_status.style.inline_preedit = m_base_style.inline_preedit;
-    // load from schema.
+    // load from cached schema settings first to avoid redundant YAML disk I/O
     RIME_STRUCT(RimeStatus, status);
     if (rime_api->get_status(session_id, &status)) {
-      std::string schema_id = status.schema_id;
-      RimeConfig config;
-      if (rime_api->schema_open(schema_id.c_str(), &config)) {
-        Bool value = False;
-        if (rime_api->config_get_bool(&config, "style/inline_preedit",
-                                      &value)) {
-          session_status.style.inline_preedit = value;
+      std::string schema_id = status.schema_id ? status.schema_id : "";
+      auto cached_it = m_schema_settings_cache.find(schema_id);
+      if (cached_it != m_schema_settings_cache.end()) {
+        if (cached_it->second.has_inline_preedit) {
+          session_status.style.inline_preedit =
+              cached_it->second.inline_preedit;
         }
-        rime_api->config_close(&config);
+      } else if (!schema_id.empty()) {
+        RimeConfig config;
+        if (rime_api->schema_open(schema_id.c_str(), &config)) {
+          Bool value = False;
+          if (rime_api->config_get_bool(&config, "style/inline_preedit",
+                                        &value)) {
+            session_status.style.inline_preedit = value;
+          }
+          rime_api->config_close(&config);
+        }
       }
       rime_api->free_status(&status);
     }
@@ -1126,7 +1161,8 @@ void LoadWeaselUIStyle(RimeConfig* config,
   if (!rime_api || !config)
     return;
   const std::function<void(std::wstring&)> rmspace = [](std::wstring& str) {
-    str = std::regex_replace(str, std::wregex(L"\\s*(,|:|^|$)\\s*"), L"$1");
+    static const std::wregex re(L"\\s*(,|:|^|$)\\s*");
+    str = std::regex_replace(str, re, L"$1");
   };
   const std::function<void(int&)> _abs = [](int& value) { value = abs(value); };
   // get font faces

@@ -386,8 +386,14 @@ BOOL WeaselPanel::Create(HWND parent, bool preview_mode) {
   if (IsLoaderLockHeld())
     return FALSE;
   D2D::ReleaseDeferred();
-  if (m_hWnd)
-    return !!m_hWnd;
+  if (m_hWnd) {
+    if (::IsWindow(m_hWnd) && m_parent == parent &&
+        m_preview_mode == preview_mode) {
+      m_hoverIndex = -1;
+      return TRUE;
+    }
+    DestroyWindow();
+  }
   m_parent = parent;
   m_preview_mode = preview_mode;
   m_preview_positioned = false;

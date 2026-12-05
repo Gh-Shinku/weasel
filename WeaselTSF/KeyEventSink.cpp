@@ -16,6 +16,12 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
     return;
   }
 
+  // Never intercept or run IPC on Windows Alt+Tab task-switching shortcut.
+  if (wParam == VK_TAB && (GetKeyState(VK_MENU) & 0x8000)) {
+    *pfEaten = FALSE;
+    return;
+  }
+
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
     *pfEaten = FALSE;

@@ -267,6 +267,8 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
              << ", mask = " << keyEvent.mask << ", ipc_id = " << ipc_id;
   if (m_disabled)
     return FALSE;
+  const bool trace_timing = IsWeaselLogEnabled();
+  const ULONGLONG t0 = trace_timing ? GetTickCount64() : 0;
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
@@ -284,10 +286,21 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
       rime_api->set_option(session_id, "ascii_mode", True);
     }
   }
+  const ULONGLONG t1 = trace_timing ? GetTickCount64() : 0;
   weasel::Status prefetched_status;
   std::string prefetched_schema_id;
   _Respond(ipc_id, eat, &prefetched_status, &prefetched_schema_id);
+  const ULONGLONG t2 = trace_timing ? GetTickCount64() : 0;
   _UpdateUI(ipc_id, &prefetched_status, &prefetched_schema_id);
+  if (trace_timing) {
+    const ULONGLONG t3 = GetTickCount64();
+    const ULONGLONG total = t3 - t0;
+    if (total >= 30) {
+      DLOG(WARNING) << "Slow ProcessKeyEvent (" << total
+                    << "ms): rime=" << (t1 - t0) << "ms, respond=" << (t2 - t1)
+                    << "ms, ui=" << (t3 - t2) << "ms";
+    }
+  }
   m_active_session = ipc_id;
   return (BOOL)handled;
 }

@@ -159,11 +159,11 @@ class CGetTextExtentEditSession : public CEditSession {
 STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
   com_ptr<ITfInsertAtSelection> pInsertAtSelection;
   com_ptr<ITfRange> pRangeComposition;
-  ITfRange* pRange;
+  ITfRange* pRange = nullptr;
   RECT rc;
   BOOL fClipped;
-  TF_SELECTION selection;
-  ULONG nSelection;
+  TF_SELECTION selection = {};
+  ULONG nSelection = 0;
 
   if (FAILED(_pContext->QueryInterface(IID_ITfInsertAtSelection,
                                        (LPVOID*)&pInsertAtSelection)))
@@ -172,15 +172,18 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
                                      &nSelection)))
     return E_FAIL;
 
-  if (_pComposition != nullptr && _pComposition->GetRange(&pRange) == S_OK) {
-    pRange->Collapse(ec, TF_ANCHOR_START);
+  if (_pComposition != nullptr &&
+      _pComposition->GetRange(&pRangeComposition) == S_OK &&
+      pRangeComposition != nullptr) {
+    pRangeComposition->Collapse(ec, TF_ANCHOR_START);
+    pRange = pRangeComposition;
   } else {
     // composition end
     // note: selection.range is always an empty range
     pRange = selection.range;
   }
 
-  if ((_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
+  if (pRange && (_pContextView->GetTextExt(ec, pRange, &rc, &fClipped)) == S_OK &&
       (rc.left != 0 || rc.top != 0)) {
     // get the foreground window pos and check if rc from GetTextExt is out of
     // window
@@ -205,6 +208,9 @@ STDMETHODIMP CGetTextExtentEditSession::DoEditSession(TfEditCookie ec) {
       }
     }
     _pTextService->_SetCompositionPosition(rc);
+  }
+  if (selection.range) {
+    selection.range->Release();
   }
   return S_OK;
 }
@@ -237,10 +243,11 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
       return;
     }
   }
-  RECT _rc;
-  _rc.left = _rc.right = rc.left;
-  _rc.top = _rc.bottom = rc.bottom;
-  m_client.UpdateInputPosition(rc);
+  if (!_hasLastInputRect || !EqualRect(&rc, &_lastInputRect)) {
+    _lastInputRect = rc;
+    _hasLastInputRect = true;
+    m_client.UpdateInputPosition(rc);
+  }
   _cand->UpdateInputPosition(rc);
   _FlushPendingUI();
 }
@@ -424,7 +431,10 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
 }
 
 void WeaselTSF::_AbortComposition(bool clear) {
-  m_client.ClearComposition();
+  _hasLastInputRect = false;
+  if (_IsComposing() || _status.composing) {
+    m_client.ClearComposition();
+  }
   if (_IsComposing()) {
     _EndComposition(_pEditSessionContext, clear);
   } else {

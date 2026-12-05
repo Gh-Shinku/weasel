@@ -335,10 +335,13 @@ void WeaselPanel::Refresh() {
   if (!m_pD2D)
     m_pD2D = std::make_shared<D2D>(m_style);
   m_pD2D->AttachWindow(m_hWnd);
-  if (!m_style.font_face.empty() &&
-      (m_ostyle != m_style || !m_pD2D->pTextFormat))
+  if (m_ostyle != m_style) {
+    if (!m_style.font_face.empty())
+      m_pD2D->InitDirectWriteResources();
+    m_ostyle = m_style;
+  } else if (!m_style.font_face.empty() && !m_pD2D->pTextFormat) {
     m_pD2D->InitDirectWriteResources();
-  m_ostyle = m_style;
+  }
   _UpdateHideCandidates();
   auto hr = m_pD2D->direct3dDevice
                 ? m_pD2D->direct3dDevice->GetDeviceRemovedReason()
@@ -469,6 +472,7 @@ void WeaselPanel::DoPaint() {
                 : DXGI_ERROR_DEVICE_REMOVED;
   if (FAILED(hr)) {
     DEBUG << HRESULTToString(hr);
+    DeviceResources::Get().Reset();
     m_pD2D->InitDirect2D();
     if (!m_pD2D->IsReady())
       return;
@@ -535,8 +539,9 @@ void WeaselPanel::DoPaint() {
     m_pD2D->InitDirect2D();
     return;
   }
-  // Make the swap chain available to the composition engine
-  HRESULT hrPresent = m_pD2D->swapChain->Present(1, 0);  // sync
+  // DirectComposition already synchronizes with DWM VBlank, so SyncInterval=0
+  // avoids blocking the UI thread on VSync during rapid typing.
+  HRESULT hrPresent = m_pD2D->swapChain->Present(0, 0);
   if (hrPresent == DXGI_ERROR_DEVICE_REMOVED ||
       hrPresent == DXGI_ERROR_DEVICE_RESET) {
     DEBUG << "Device lost during Present: " << HRESULTToString(hrPresent);

@@ -18,7 +18,7 @@ using namespace boost;
 PipeChannelBase::PipeChannelBase(std::wstring&& pn_cmd,
                                  size_t bs = 4 * 1024,
                                  SECURITY_ATTRIBUTES* s = NULL)
-    : pname(pn_cmd), buff_size(bs), sa(s) {};
+    : pname(pn_cmd), hpipe_ptr(&_CleanupPipeHandle), buff_size(bs), sa(s) {};
 
 PipeChannelBase::~PipeChannelBase() {
   // Thread-specific pointers are cleaned up automatically
@@ -40,11 +40,21 @@ bool PipeChannelBase::_Ensure() {
 
 HANDLE PipeChannelBase::_Connect(const wchar_t* name) {
   HANDLE pipe = INVALID_HANDLE_VALUE;
-  while (_Invalid(pipe = _TryConnect()))
-    ::WaitNamedPipe(name, 500);
+  constexpr int kMaxAttempts = 4;
+  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+    pipe = _TryConnect();
+    if (!_Invalid(pipe))
+      break;
+    ::WaitNamedPipe(name, 50);
+  }
+  if (_Invalid(pipe)) {
+    _ThrowCode(ERROR_PIPE_BUSY);
+  }
   DWORD mode = PIPE_READMODE_MESSAGE;
   if (!SetNamedPipeHandleState(pipe, &mode, NULL, NULL)) {
-    _ThrowLastError;
+    DWORD err = ::GetLastError();
+    CloseHandle(pipe);
+    _ThrowCode(err);
   }
   return pipe;
 }
@@ -73,7 +83,6 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
   if (!::WriteFile(pipe, b, s, &lwritten, NULL) || lwritten <= 0) {
     _ThrowLastError;
   }
-  ::FlushFileBuffers(pipe);
   return lwritten;
 }
 
@@ -92,10 +101,17 @@ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
     _ThrowIfNot(ERROR_MORE_DATA);
 
     auto ctx = _GetContext();
-    memset(ctx->buffer.get(), 0, buff_size);
-    success = ::ReadFile(pipe, ctx->buffer.get(), buff_size, &lread, NULL);
+    char* buf = ctx->buffer.get();
+    const size_t max_read =
+        buff_size > sizeof(wchar_t) ? (buff_size - sizeof(wchar_t)) : buff_size;
+    success = ::ReadFile(pipe, buf, max_read, &lread, NULL);
     if (!success) {
       _ThrowLastError;
+    }
+    if (buff_size >= sizeof(wchar_t)) {
+      size_t term_pos = (lread < max_read) ? lread : max_read;
+      buf[term_pos] = 0;
+      buf[term_pos + 1] = 0;
     }
   }
   _GetContext()->has_body = false;
@@ -106,8 +122,15 @@ HANDLE PipeChannelBase::_ConnectServerPipe(std::wstring& pn) {
       CreateNamedPipe(pn.c_str(), PIPE_ACCESS_DUPLEX,
                       PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
                       PIPE_UNLIMITED_INSTANCES, buff_size, buff_size, 0, sa);
-  if (pipe == INVALID_HANDLE_VALUE || !::ConnectNamedPipe(pipe, NULL)) {
+  if (pipe == INVALID_HANDLE_VALUE) {
     _ThrowLastError;
+  }
+  if (!::ConnectNamedPipe(pipe, NULL)) {
+    DWORD err = ::GetLastError();
+    if (err != ERROR_PIPE_CONNECTED) {
+      CloseHandle(pipe);
+      _ThrowCode(err);
+    }
   }
   return pipe;
 }

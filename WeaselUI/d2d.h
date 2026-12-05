@@ -14,6 +14,7 @@
 #include <dwrite_2.h>
 #include <dxgi1_3.h>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -168,8 +169,8 @@ struct D2D {
   PtTextFormat pCommentFormat;
   ComPtr<IDWriteFactory2> m_pWriteFactory;
   ComPtr<ID2D1SolidColorBrush> m_pBrush;
-  HICON cachedIcon = nullptr;
-  ComPtr<ID2D1Bitmap1> cachedIconBitmap;
+  ComPtr<ID2D1Effect> m_blurEffect;
+  std::unordered_map<HICON, ComPtr<ID2D1Bitmap1>> iconBitmapCache;
   struct CachedTextFormat {
     PtTextFormat format;
     uint64_t last_used;

@@ -28,11 +28,19 @@ using namespace weasel;
 
 extern CAppModule _Module;
 
+static std::mutex g_api_mutex;
+
 ServerImpl::ServerImpl()
     : m_pRequestHandler(NULL),
       m_darkMode(IsUserDarkMode()),
+      m_pfnPhysicalToLogicalPointForPerMonitorDPI(nullptr),
       channel(std::make_unique<PipeServer>(GetPipeName(), sa.get_attr())) {
   m_hUser32Module = GetModuleHandle(_T("user32.dll"));
+  if (m_hUser32Module) {
+    using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
+    m_pfnPhysicalToLogicalPointForPerMonitorDPI = (PPTLPFPMDPI)::GetProcAddress(
+        m_hUser32Module, "PhysicalToLogicalPointForPerMonitorDPI");
+  }
 }
 
 ServerImpl::~ServerImpl() {
@@ -59,7 +67,10 @@ LRESULT ServerImpl::OnColorChange(UINT uMsg,
                                   BOOL& bHandled) {
   if (IsUserDarkMode() != m_darkMode) {
     m_darkMode = IsUserDarkMode();
-    m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    std::lock_guard<std::mutex> guard(g_api_mutex);
+    if (m_pRequestHandler) {
+      m_pRequestHandler->UpdateColorTheme(m_darkMode);
+    }
   }
   return 0;
 }
@@ -100,6 +111,7 @@ LRESULT ServerImpl::OnEndSystemSession(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  std::lock_guard<std::mutex> guard(g_api_mutex);
   if (m_pRequestHandler) {
     m_pRequestHandler->Finalize();
     m_pRequestHandler = nullptr;
@@ -113,12 +125,18 @@ LRESULT ServerImpl::OnCommand(UINT uMsg,
                               BOOL& bHandled) {
   UINT uID = LOWORD(wParam);
   switch (uID) {
-    case ID_WEASELTRAY_ENABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+    case ID_WEASELTRAY_ENABLE_ASCII: {
+      std::lock_guard<std::mutex> guard(g_api_mutex);
+      if (m_pRequestHandler)
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
       return 0;
-    case ID_WEASELTRAY_DISABLE_ASCII:
-      m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+    }
+    case ID_WEASELTRAY_DISABLE_ASCII: {
+      std::lock_guard<std::mutex> guard(g_api_mutex);
+      if (m_pRequestHandler)
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
       return 0;
+    }
     default:;
   }
 
@@ -147,9 +165,25 @@ LRESULT ServerImpl::OnServiceNotifyMessage(UINT uMsg,
 DWORD ServerImpl::OnCommand(WEASEL_IPC_COMMAND uMsg,
                             DWORD wParam,
                             DWORD lParam) {
-  BOOL handled = TRUE;
-  OnCommand(uMsg, wParam, lParam, handled);
-  return handled;
+  UINT uID = LOWORD(wParam);
+  switch (uID) {
+    case ID_WEASELTRAY_ENABLE_ASCII:
+      if (m_pRequestHandler)
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", true);
+      return TRUE;
+    case ID_WEASELTRAY_DISABLE_ASCII:
+      if (m_pRequestHandler)
+        m_pRequestHandler->SetOption(lParam, "ascii_mode", false);
+      return TRUE;
+    default:;
+  }
+  // Dispatch menu commands asynchronously to the server UI thread so
+  // ShellExecuteW / update checks never execute while holding g_api_mutex.
+  if (m_MenuHandlers.find(uID) != m_MenuHandlers.end()) {
+    PostMessage(WM_COMMAND, wParam, lParam);
+    return TRUE;
+  }
+  return FALSE;
 }
 
 HWND ServerImpl::Start() {
@@ -178,8 +212,6 @@ int ServerImpl::Stop() {
   return 0;
 }
 
-static std::mutex g_api_mutex;
-
 int ServerImpl::Run() {
   // This workaround causes a VC internal error:
   // void PipeServer::Listen(ServerHandler handler);
@@ -188,11 +220,10 @@ int ServerImpl::Run() {
   // auto listener = boost::bind(&PipeServer::Listen, channel.get(), handler);
   //
   auto listener = [this](PipeMessage msg, PipeServer::Respond resp) -> void {
-    std::lock_guard guard(g_api_mutex);
     HandlePipeMessage(msg, resp);
   };
   pipeThread = std::make_unique<boost::thread>(
-      [this, &listener]() { channel->Listen(listener); });
+      [this, listener]() { channel->Listen(listener); });
 
   CMessageLoop theLoop;
   _Module.AddMessageLoop(&theLoop);
@@ -292,15 +323,11 @@ DWORD ServerImpl::OnUpdateInputPosition(WEASEL_IPC_COMMAND uMsg,
   rc.right = rc.left + width;
   rc.bottom = rc.top + height;
 
-  {
-    using PPTLPFPMDPI = BOOL(WINAPI*)(HWND, LPPOINT);
-    PPTLPFPMDPI PhysicalToLogicalPointForPerMonitorDPI =
-        (PPTLPFPMDPI)::GetProcAddress(m_hUser32Module,
-                                      "PhysicalToLogicalPointForPerMonitorDPI");
+  if (m_pfnPhysicalToLogicalPointForPerMonitorDPI) {
     POINT lt = {rc.left, rc.top};
     POINT rb = {rc.right, rc.bottom};
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
-    PhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
+    m_pfnPhysicalToLogicalPointForPerMonitorDPI(NULL, &lt);
+    m_pfnPhysicalToLogicalPointForPerMonitorDPI(NULL, &rb);
     rc = {lt.x, lt.y, rb.x, rb.y};
   }
 
@@ -393,28 +420,33 @@ DWORD ServerImpl::OnChangePage(WEASEL_IPC_COMMAND uMsg,
 template <typename _Resp>
 void ServerImpl::HandlePipeMessage(PipeMessage pipe_msg, _Resp resp) {
   DWORD result;
+  {
+    std::lock_guard<std::mutex> guard(g_api_mutex);
 
-  MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
-  PIPE_MSG_HANDLE(WEASEL_IPC_ECHO, OnEcho)
-  PIPE_MSG_HANDLE(WEASEL_IPC_START_SESSION, OnStartSession)
-  PIPE_MSG_HANDLE(WEASEL_IPC_END_SESSION, OnEndSession)
-  PIPE_MSG_HANDLE(WEASEL_IPC_PROCESS_KEY_EVENT, OnKeyEvent)
-  PIPE_MSG_HANDLE(WEASEL_IPC_SHUTDOWN_SERVER, OnShutdownServer)
-  PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_IN, OnFocusIn)
-  PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_OUT, OnFocusOut)
-  PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
-  PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
-  PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)
-  PIPE_MSG_HANDLE(WEASEL_IPC_COMMIT_COMPOSITION, OnCommitComposition)
-  PIPE_MSG_HANDLE(WEASEL_IPC_CLEAR_COMPOSITION, OnClearComposition);
-  PIPE_MSG_HANDLE(WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
-                  OnSelectCandidateOnCurrentPage);
-  PIPE_MSG_HANDLE(WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
-                  OnHighlightCandidateOnCurrentPage);
-  PIPE_MSG_HANDLE(WEASEL_IPC_CHANGE_PAGE, OnChangePage);
-  PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
-  END_MAP_PIPE_MSG_HANDLE(result);
+    MAP_PIPE_MSG_HANDLE(pipe_msg.Msg, pipe_msg.wParam, pipe_msg.lParam)
+    PIPE_MSG_HANDLE(WEASEL_IPC_ECHO, OnEcho)
+    PIPE_MSG_HANDLE(WEASEL_IPC_START_SESSION, OnStartSession)
+    PIPE_MSG_HANDLE(WEASEL_IPC_END_SESSION, OnEndSession)
+    PIPE_MSG_HANDLE(WEASEL_IPC_PROCESS_KEY_EVENT, OnKeyEvent)
+    PIPE_MSG_HANDLE(WEASEL_IPC_SHUTDOWN_SERVER, OnShutdownServer)
+    PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_IN, OnFocusIn)
+    PIPE_MSG_HANDLE(WEASEL_IPC_FOCUS_OUT, OnFocusOut)
+    PIPE_MSG_HANDLE(WEASEL_IPC_UPDATE_INPUT_POS, OnUpdateInputPosition)
+    PIPE_MSG_HANDLE(WEASEL_IPC_START_MAINTENANCE, OnStartMaintenance)
+    PIPE_MSG_HANDLE(WEASEL_IPC_END_MAINTENANCE, OnEndMaintenance)
+    PIPE_MSG_HANDLE(WEASEL_IPC_COMMIT_COMPOSITION, OnCommitComposition)
+    PIPE_MSG_HANDLE(WEASEL_IPC_CLEAR_COMPOSITION, OnClearComposition);
+    PIPE_MSG_HANDLE(WEASEL_IPC_SELECT_CANDIDATE_ON_CURRENT_PAGE,
+                    OnSelectCandidateOnCurrentPage);
+    PIPE_MSG_HANDLE(WEASEL_IPC_HIGHLIGHT_CANDIDATE_ON_CURRENT_PAGE,
+                    OnHighlightCandidateOnCurrentPage);
+    PIPE_MSG_HANDLE(WEASEL_IPC_CHANGE_PAGE, OnChangePage);
+    PIPE_MSG_HANDLE(WEASEL_IPC_TRAY_COMMAND, OnCommand);
+    END_MAP_PIPE_MSG_HANDLE(result);
+  }
 
+  // Send response after releasing g_api_mutex so a stalled client pipe cannot
+  // block other applications.
   resp(result);
 }
 
@@ -428,7 +460,7 @@ void PipeServer::Listen(ServerHandler const& handler) {
       boost::this_thread::interruption_point();
       pipe = _ConnectServerPipe(pname);
       boost::thread th(
-          [&handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
+          [handler, pipe, this] { _ProcessPipeThread(pipe, handler); });
     } catch (DWORD ex) {
       _FinalizePipe(pipe);
     }

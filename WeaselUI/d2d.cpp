@@ -92,7 +92,11 @@ HRESULT DeviceResources::EnsureInitialized() {
       reinterpret_cast<void**>(dxFactory.ReleaseAndGetAddressOf()));
   if (FAILED(hr))
     return hr;
+#ifdef _DEBUG
   D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_INFORMATION};
+#else
+  D2D1_FACTORY_OPTIONS const options = {D2D1_DEBUG_LEVEL_NONE};
+#endif
   hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, options,
                          d2Factory.ReleaseAndGetAddressOf());
   if (FAILED(hr))
@@ -198,10 +202,11 @@ void D2D::AttachWindow(HWND hwnd) {
 }
 
 D2D::~D2D() {
+  iconBitmapCache.clear();
   SafeReleaseAll(direct3dDevice, dxgiDevice, dxFactory, swapChain, d2Factory,
                  d2Device, dc, surface, bitmap, dcompDevice, target, visual,
                  pPreeditFormat, pLabelFormat, pTextFormat, pCommentFormat,
-                 m_pWriteFactory, m_pBrush);
+                 m_pWriteFactory, m_pBrush, m_blurEffect);
   textFormatCache.clear();
 }
 
@@ -213,10 +218,10 @@ void D2D::InitDirect2D() {
   m_hWnd = hwnd;
   dc.Reset();
   m_pBrush.Reset();
+  m_blurEffect.Reset();
   // clear device-dependent caches before reinitializing
   ClearDeviceDependentCaches();
-  cachedIcon = nullptr;
-  cachedIconBitmap.Reset();
+  iconBitmapCache.clear();
 
   // Use shared device resources to avoid recreating expensive objects per
   // window
@@ -378,13 +383,6 @@ bool D2D::OnResize(UINT width, UINT height) {
     return recover(hr, "CreateBitmapFromDxgiSurface");
   // Point the device context to the new bitmap for rendering
   dc->SetTarget(bitmap.Get());
-  // Update DirectComposition target and visual
-  hr = visual->SetContent(swapChain.Get());
-  if (FAILED(hr))
-    return recover(hr, "SetContent");
-  hr = target->SetRoot(visual.Get());
-  if (FAILED(hr))
-    return recover(hr, "SetRoot");
   hr = dcompDevice->Commit();
   if (FAILED(hr))
     return recover(hr, "Commit");
@@ -393,11 +391,20 @@ bool D2D::OnResize(UINT width, UINT height) {
 
 std::vector<std::wstring> ws_split(const std::wstring& in,
                                    const std::wstring& delim) {
-  std::basic_regex<wchar_t> re{delim};
-  return std::vector<std::wstring>{
-      std::regex_token_iterator<std::wstring::const_iterator>(in.begin(),
-                                                              in.end(), re, -1),
-      std::regex_token_iterator<std::wstring::const_iterator>()};
+  std::vector<std::wstring> result;
+  if (delim.empty()) {
+    result.push_back(in);
+    return result;
+  }
+  size_t start = 0;
+  size_t pos = in.find(delim, start);
+  while (pos != std::wstring::npos) {
+    result.emplace_back(in, start, pos - start);
+    start = pos + delim.size();
+    pos = in.find(delim, start);
+  }
+  result.emplace_back(in, start);
+  return result;
 }
 
 static std::wstring MatchWordsOutLowerCaseTrim1st(
@@ -433,8 +440,9 @@ PtTextFormat D2D::GetOrCreateTextFormat(const std::wstring& face,
   DWRITE_FLOW_DIRECTION flow = m_style.vertical_text_left_to_right
                                    ? DWRITE_FLOW_DIRECTION_LEFT_TO_RIGHT
                                    : DWRITE_FLOW_DIRECTION_RIGHT_TO_LEFT;
-  const std::wstring key =
-      face + L"|" + std::to_wstring(point) + L"|" + std::to_wstring((int)wrap);
+  const std::wstring key = face + L"|" + std::to_wstring(point) + L"|" +
+                           std::to_wstring((int)wrap) + L"|" +
+                           std::to_wstring((int)m_dpiY);
 
   PtTextFormat pFormat;
   {
@@ -599,9 +607,8 @@ void D2D::InitDpiInfo() {
   m_dpiScaleLayout = m_dpiY / 96.0;
   if (m_dpiScaleFontPoint != oldDpiScaleFontPoint ||
       m_dpiScaleLayout != oldDpiScaleLayout) {
-    std::lock_guard<std::mutex> lk(cacheMutex);
-    textFormatCache.clear();
-    textFormatCacheClock = 0;
+    // Keep textFormatCache intact (keyed by DPI) to avoid expensive rebuilds
+    // on multi-monitor switches; only reset active format pointers.
     pPreeditFormat.Reset();
     pTextFormat.Reset();
     pLabelFormat.Reset();
@@ -713,7 +720,7 @@ void D2D::ParseFontFace(const std::wstring& fontFaceStr,
       L":normal_stretch|:medium_stretch|:semi_expanded|"
       L":expanded|:extra_expanded|:ultra_expanded)",
       std::basic_regex<wchar_t>::icase);
-  const std::map<wstring, DWRITE_FONT_STRETCH> _mapStretch = {
+  static const std::map<wstring, DWRITE_FONT_STRETCH> _mapStretch = {
       {L"undefined", DWRITE_FONT_STRETCH_UNDEFINED},
       {L"ultra_condensed", DWRITE_FONT_STRETCH_ULTRA_CONDENSED},
       {L"extra_condensed", DWRITE_FONT_STRETCH_EXTRA_CONDENSED},
@@ -740,7 +747,7 @@ void D2D::GetTextSize(const wstring& text,
                       LPSIZE lpSize) {
   D2D1_SIZE_F sz;
 
-  if (!pTextFormat) {
+  if (!pTextFormat || nCount == 0) {
     lpSize->cx = 0;
     lpSize->cy = 0;
     return;
@@ -771,23 +778,19 @@ void D2D::GetTextSize(const wstring& text,
   lpSize->cx = (int)sz.width;
   lpSize->cy = (int)sz.height;
 
+  // Reuse the existing IDWriteTextLayout by updating max width/height instead
+  // of recreating a second layout and re-running DirectWrite font fallback.
   if (vertical_text_layout) {
-    auto max_height =
-        m_style.max_height == 0 ? textMetrics.height : m_style.max_height;
-    HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(),
-        textMetrics.widthIncludingTrailingWhitespace, max_height,
-        pTextLayout.ReleaseAndGetAddressOf()));
-    HR(pTextLayout->SetReadingDirection(
-        DWRITE_READING_DIRECTION_TOP_TO_BOTTOM));
-    HR(pTextLayout->SetFlowDirection(flow));
+    float max_height = m_style.max_height == 0 ? textMetrics.height
+                                               : (float)m_style.max_height;
+    HR(pTextLayout->SetMaxWidth(textMetrics.widthIncludingTrailingWhitespace));
+    HR(pTextLayout->SetMaxHeight(max_height));
   } else {
-    auto max_width = m_style.max_width == 0
-                         ? textMetrics.widthIncludingTrailingWhitespace
-                         : m_style.max_width;
-    HR(m_pWriteFactory->CreateTextLayout(
-        text.c_str(), (int)nCount, pTextFormat.Get(), max_width,
-        textMetrics.height, pTextLayout.ReleaseAndGetAddressOf()));
+    float max_width = m_style.max_width == 0
+                          ? textMetrics.widthIncludingTrailingWhitespace
+                          : (float)m_style.max_width;
+    HR(pTextLayout->SetMaxWidth(max_width));
+    HR(pTextLayout->SetMaxHeight(textMetrics.height));
   }
 
   DWRITE_OVERHANG_METRICS overhangMetrics;
@@ -894,14 +897,18 @@ HRESULT D2D::GetBmpFromIcon(HICON hIcon, ComPtr<ID2D1Bitmap1>& pBitmap) {
 }
 
 HRESULT D2D::GetCachedBmpFromIcon(HICON hIcon, ComPtr<ID2D1Bitmap1>& pBitmap) {
-  if (hIcon == cachedIcon && cachedIconBitmap) {
-    pBitmap = cachedIconBitmap;
+  if (!hIcon)
+    return S_FALSE;
+  auto it = iconBitmapCache.find(hIcon);
+  if (it != iconBitmapCache.end() && it->second) {
+    pBitmap = it->second;
     return S_OK;
   }
   HRESULT hr = GetBmpFromIcon(hIcon, pBitmap);
-  if (SUCCEEDED(hr)) {
-    cachedIcon = hIcon;
-    cachedIconBitmap = pBitmap;
+  if (SUCCEEDED(hr) && pBitmap) {
+    if (iconBitmapCache.size() >= 16)
+      iconBitmapCache.clear();
+    iconBitmapCache[hIcon] = pBitmap;
   }
   return hr;
 }
@@ -1014,12 +1021,23 @@ HRESULT D2D::FillGeometry(const CRect& rect,
   ComPtr<ID2D1PathGeometry> pGeometry;
   HRESULT hr;
   if (to_blur) {
+    const float stdDev = (float)(m_dpiScaleLayout * m_style.shadow_radius);
+    const int pad = (int)ceilf(stdDev * 3.0f) + 2;
     CRect rc = rect;
-    rc.OffsetRect(m_dpiScaleLayout * m_style.shadow_offset_x,
-                  m_dpiScaleLayout * m_style.shadow_offset_y);
-    CreateRoundedRectanglePath(rc, radius, roundInfo, pGeometry);
+    rc.OffsetRect((int)(m_dpiScaleLayout * m_style.shadow_offset_x),
+                  (int)(m_dpiScaleLayout * m_style.shadow_offset_y));
+    const int targetW = rc.Width() + pad * 2;
+    const int targetH = rc.Height() + pad * 2;
+    if (targetW <= 0 || targetH <= 0)
+      return S_OK;
+    CRect localRc = rc;
+    localRc.OffsetRect(-rc.left + pad, -rc.top + pad);
+    hr = CreateRoundedRectanglePath(localRc, radius, roundInfo, pGeometry);
+    if (FAILED(hr))
+      return hr;
     ComPtr<ID2D1BitmapRenderTarget> bitmapRenderTarget;
-    hr = dc->CreateCompatibleRenderTarget(&bitmapRenderTarget);
+    D2D1_SIZE_F desiredSize = D2D1::SizeF((float)targetW, (float)targetH);
+    hr = dc->CreateCompatibleRenderTarget(desiredSize, &bitmapRenderTarget);
     if (FAILED(hr)) {
       DEBUG << "CreateCompatibleRenderTarget failed: " << HRESULTToString(hr);
       return hr;
@@ -1028,25 +1046,28 @@ HRESULT D2D::FillGeometry(const CRect& rect,
     bitmapRenderTarget->Clear(D2D1::ColorF(0, 0.0f));
     bitmapRenderTarget->FillGeometry(pGeometry.Get(), m_pBrush.Get());
     bitmapRenderTarget->EndDraw();
-    // Get the bitmap from the bitmap render target
-    ComPtr<ID2D1Bitmap> bitmap;
-    hr = bitmapRenderTarget->GetBitmap(&bitmap);
+    ComPtr<ID2D1Bitmap> shadowBmp;
+    hr = bitmapRenderTarget->GetBitmap(&shadowBmp);
     if (FAILED(hr)) {
       DEBUG << "GetBitmap failed: " << HRESULTToString(hr);
       return hr;
     }
-    //// Create a Gaussian blur effect
-    ComPtr<ID2D1Effect> blurEffect;
-    hr = dc->CreateEffect(CLSID_D2D1GaussianBlur, &blurEffect);
-    if (FAILED(hr)) {
-      DEBUG << "CreateEffect(GaussianBlur) failed: " << HRESULTToString(hr);
-      return hr;
+    if (!m_blurEffect) {
+      hr = dc->CreateEffect(CLSID_D2D1GaussianBlur,
+                            m_blurEffect.ReleaseAndGetAddressOf());
+      if (FAILED(hr)) {
+        DEBUG << "CreateEffect(GaussianBlur) failed: " << HRESULTToString(hr);
+        return hr;
+      }
+      m_blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION,
+                             D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED);
     }
-    blurEffect->SetInput(0, bitmap.Get());
-    blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-                         (float)(m_dpiScaleLayout * m_style.shadow_radius));
-    // Draw the blurred rounded rectangle onto the main render target
-    dc->DrawImage(blurEffect.Get());
+    m_blurEffect->SetInput(0, shadowBmp.Get());
+    m_blurEffect->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, stdDev);
+    D2D1_POINT_2F targetOffset =
+        D2D1::Point2F((float)(rc.left - pad), (float)(rc.top - pad));
+    dc->DrawImage(m_blurEffect.Get(), &targetOffset);
+    m_blurEffect->SetInput(0, nullptr);
   } else {
     hr = CreateRoundedRectanglePath(rect, radius, roundInfo, pGeometry);
     if (FAILED(hr)) {

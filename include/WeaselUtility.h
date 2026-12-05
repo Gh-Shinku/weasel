@@ -67,17 +67,15 @@ inline std::wstring string_to_wstring(const std::string& str,
   // support CP_ACP and CP_UTF8 only
   if (code_page != 0 && code_page != CP_UTF8)
     return L"";
+  if (str.empty())
+    return L"";
   // calc len
   int len =
       MultiByteToWideChar(code_page, 0, str.c_str(), (int)str.size(), NULL, 0);
   if (len <= 0)
     return L"";
-  std::wstring res;
-  TCHAR* buffer = new TCHAR[len + 1];
-  MultiByteToWideChar(code_page, 0, str.c_str(), (int)str.size(), buffer, len);
-  buffer[len] = '\0';
-  res.append(buffer);
-  delete[] buffer;
+  std::wstring res(len, L'\0');
+  MultiByteToWideChar(code_page, 0, str.c_str(), (int)str.size(), &res[0], len);
   return res;
 }
 
@@ -86,17 +84,15 @@ inline std::string wstring_to_string(const std::wstring& wstr,
   // support CP_ACP and CP_UTF8 only
   if (code_page != 0 && code_page != CP_UTF8)
     return "";
+  if (wstr.empty())
+    return "";
   int len = WideCharToMultiByte(code_page, 0, wstr.c_str(), (int)wstr.size(),
                                 NULL, 0, NULL, NULL);
   if (len <= 0)
     return "";
-  std::string res;
-  char* buffer = new char[len + 1];
-  WideCharToMultiByte(code_page, 0, wstr.c_str(), (int)wstr.size(), buffer, len,
-                      NULL, NULL);
-  buffer[len] = '\0';
-  res.append(buffer);
-  delete[] buffer;
+  std::string res(len, '\0');
+  WideCharToMultiByte(code_page, 0, wstr.c_str(), (int)wstr.size(), &res[0],
+                      len, NULL, NULL);
   return res;
 }
 
@@ -146,42 +142,58 @@ template <typename CharT>
 inline std::basic_string<CharT> escape_string(
     const std::basic_string<CharT>& input) {
   using Esc = EscapeChar<CharT>;
-  std::basic_stringstream<CharT> res;
-  for (auto p = input.begin(); p != input.end(); ++p) {
-    if (*p == Esc::escape) {
-      res << Esc::escape << Esc::escape;
-    } else if (*p == Esc::linefeed) {
-      res << Esc::escape << Esc::linefeed_escape;
-    } else if (*p == Esc::tab) {
-      res << Esc::escape << Esc::tab_escape;
-    } else {
-      res << *p;
+  bool needs_escape = false;
+  for (CharT c : input) {
+    if (c == Esc::escape || c == Esc::linefeed || c == Esc::tab) {
+      needs_escape = true;
+      break;
     }
   }
-  return res.str();
+  if (!needs_escape)
+    return input;
+  std::basic_string<CharT> res;
+  res.reserve(input.size() + 8);
+  for (CharT c : input) {
+    if (c == Esc::escape) {
+      res.push_back(Esc::escape);
+      res.push_back(Esc::escape);
+    } else if (c == Esc::linefeed) {
+      res.push_back(Esc::escape);
+      res.push_back(Esc::linefeed_escape);
+    } else if (c == Esc::tab) {
+      res.push_back(Esc::escape);
+      res.push_back(Esc::tab_escape);
+    } else {
+      res.push_back(c);
+    }
+  }
+  return res;
 }
 
 template <typename CharT>
 inline std::basic_string<CharT> unescape_string(
     const std::basic_string<CharT>& input) {
   using Esc = EscapeChar<CharT>;
-  std::basic_stringstream<CharT> res;
+  if (input.find(Esc::escape) == std::basic_string<CharT>::npos)
+    return input;
+  std::basic_string<CharT> res;
+  res.reserve(input.size());
   for (auto p = input.begin(); p != input.end(); ++p) {
     if (*p == Esc::escape) {
       if (++p == input.end()) {
         break;
       } else if (*p == Esc::linefeed_escape) {
-        res << Esc::linefeed;
+        res.push_back(Esc::linefeed);
       } else if (*p == Esc::tab_escape) {
-        res << Esc::tab;
+        res.push_back(Esc::tab);
       } else {  // \a => a
-        res << *p;
+        res.push_back(*p);
       }
     } else {
-      res << *p;
+      res.push_back(*p);
     }
   }
-  return res.str();
+  return res;
 }
 
 // resource
@@ -331,7 +343,10 @@ inline std::string current_time() {
   return oss.str();
 }
 
-#define DEBUG DebugStream(__FILE__, __LINE__)
+#define DEBUG                                                            \
+  for (bool _weasel_log_once = IsWeaselLogEnabled(); _weasel_log_once;   \
+       _weasel_log_once = false)                                         \
+    DebugStream(__FILE__, __LINE__)
 
 #define LOG(x) DEBUG << #x << ": "
 #define DLOG(x) LOG(x)

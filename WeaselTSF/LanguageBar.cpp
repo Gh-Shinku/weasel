@@ -66,6 +66,14 @@ CLangBarItemButton::CLangBarItemButton(com_ptr<WeaselTSF> pTextService,
 }
 
 CLangBarItemButton::~CLangBarItemButton() {
+  if (_cached_zhung_icon) {
+    DestroyIcon(_cached_zhung_icon);
+    _cached_zhung_icon = NULL;
+  }
+  if (_cached_ascii_icon) {
+    DestroyIcon(_cached_ascii_icon);
+    _cached_ascii_icon = NULL;
+  }
   DllRelease();
 }
 
@@ -196,26 +204,38 @@ STDMETHODIMP CLangBarItemButton::OnMenuSelect(UINT wID) {
 }
 
 STDMETHODIMP CLangBarItemButton::GetIcon(HICON* phIcon) {
+  auto load_cached_icon = [](const std::wstring& path,
+                             std::wstring& cached_path,
+                             HICON& cached_icon) -> HICON {
+    if (cached_path != path || !cached_icon) {
+      if (cached_icon) {
+        DestroyIcon(cached_icon);
+        cached_icon = NULL;
+      }
+      cached_path = path;
+      cached_icon = (HICON)LoadImageW(NULL, path.c_str(), IMAGE_ICON,
+                                      GetSystemMetrics(SM_CXSMICON),
+                                      GetSystemMetrics(SM_CYSMICON),
+                                      LR_LOADFROMFILE);
+    }
+    return cached_icon ? CopyIcon(cached_icon) : NULL;
+  };
   if (ascii_mode) {
     if (_style.current_ascii_icon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_EN), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
                                   GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_ascii_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+      *phIcon = load_cached_icon(_style.current_ascii_icon,
+                                 _cached_ascii_icon_path, _cached_ascii_icon);
   } else {
     if (_style.current_zhung_icon.empty())
       *phIcon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(IDI_ZH), IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON),
                                   GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     else
-      *phIcon =
-          (HICON)LoadImageW(NULL, _style.current_zhung_icon.c_str(), IMAGE_ICON,
-                            GetSystemMetrics(SM_CXSMICON),
-                            GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
+      *phIcon = load_cached_icon(_style.current_zhung_icon,
+                                 _cached_zhung_icon_path, _cached_zhung_icon);
   }
   return (*phIcon == NULL) ? E_FAIL : S_OK;
 }
@@ -250,16 +270,21 @@ STDMETHODIMP CLangBarItemButton::UnadviseSink(DWORD dwCookie) {
 }
 
 void CLangBarItemButton::UpdateWeaselStatus(weasel::Status stat) {
+  bool changed = !_status_initialized;
   if (stat.ascii_mode != ascii_mode) {
     ascii_mode = stat.ascii_mode;
+    changed = true;
   }
   if (_current_schema_zhung_icon != _style.current_zhung_icon) {
     _current_schema_zhung_icon = _style.current_zhung_icon;
+    changed = true;
   }
   if (_current_schema_ascii_icon != _style.current_ascii_icon) {
     _current_schema_ascii_icon = _style.current_ascii_icon;
+    changed = true;
   }
-  if (_pLangBarItemSink) {
+  _status_initialized = true;
+  if (changed && _pLangBarItemSink) {
     _pLangBarItemSink->OnUpdate(TF_LBI_STATUS | TF_LBI_ICON);
   }
 }
@@ -402,17 +427,21 @@ void WeaselTSF::_UninitLanguageBar() {
 void WeaselTSF::_UpdateLanguageBar(weasel::Status stat) {
   if (!_pLangBarButton)
     return;
-  DWORD flags;
+  DWORD flags = 0;
   _GetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  DWORD newFlags = flags;
   if (stat.ascii_mode)
-    flags &= (~TF_CONVERSIONMODE_NATIVE);
+    newFlags &= (~TF_CONVERSIONMODE_NATIVE);
   else
-    flags |= TF_CONVERSIONMODE_NATIVE;
+    newFlags |= TF_CONVERSIONMODE_NATIVE;
   if (stat.full_shape)
-    flags |= TF_CONVERSIONMODE_FULLSHAPE;
+    newFlags |= TF_CONVERSIONMODE_FULLSHAPE;
   else
-    flags &= (~TF_CONVERSIONMODE_FULLSHAPE);
-  _SetCompartmentDWORD(flags, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+    newFlags &= (~TF_CONVERSIONMODE_FULLSHAPE);
+  if (newFlags != flags) {
+    _SetCompartmentDWORD(newFlags,
+                         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
+  }
 
   _pLangBarButton->UpdateWeaselStatus(stat);
 }

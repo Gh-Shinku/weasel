@@ -464,7 +464,11 @@ void WeaselTSF::_AbortComposition(bool clear) {
     _cand->EndUI();
   }
   _committed = TRUE;
-  _cand->Show(FALSE);
+  // Destroy the owned WS_EX_TOPMOST candidate window on focus loss / abort so
+  // it never lingers attached to the owner window across cross-monitor focus
+  // changes (EndUI still reuses the window across commits within the same
+  // focused window).
+  _cand->Destroy();
 }
 
 void WeaselTSF::_FinalizeComposition() {

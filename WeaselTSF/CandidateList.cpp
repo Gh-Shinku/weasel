@@ -161,13 +161,13 @@ STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
 }
 
 STDMETHODIMP CCandidateList::Finalize(void) {
-  Show(FALSE);
+  Destroy();
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::Abort(void) {
   _tsf->_AbortComposition(true);
-  Show(FALSE);
+  Destroy();
   return S_OK;
 }
 
@@ -227,7 +227,8 @@ void CCandidateList::UpdateInputPosition(RECT const& rc) {
 }
 
 void CCandidateList::Destroy() {
-  // EndUI();
+  if (!_ui || !_ui->hwnd())
+    return;
   Show(FALSE);
   _DisposeUIWindow();
 }

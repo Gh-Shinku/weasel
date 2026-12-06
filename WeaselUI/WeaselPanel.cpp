@@ -151,7 +151,9 @@ bool WeaselPanel::IsCountingDown() const {
 }
 
 void WeaselPanel::ShowWindow(int nCmdShow) {
-  if (IsLoaderLockHeld())
+  if (IsLoaderLockHeld() || !m_hWnd)
+    return;
+  if (nCmdShow == SW_HIDE && !::IsWindowVisible(m_hWnd))
     return;
   ::ShowWindow(m_hWnd, nCmdShow);
   if (m_pD2D) {
@@ -934,7 +936,7 @@ void WeaselPanel::_Reposition(bool adj) {
   const bool alreadyTopmost =
       (::GetWindowLongPtr(m_hWnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
   if (rcWindow.left != x || rcWindow.top != y || !alreadyTopmost) {
-    UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW;
+    UINT flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOOWNERZORDER;
     if (alreadyTopmost)
       flags |= SWP_NOZORDER;
     SetWindowPos(m_hWnd, HWND_TOPMOST, x, y, 0, 0, flags);

@@ -16,7 +16,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                   public ITfCompositionSink,
                   public ITfThreadFocusSink,
                   public ITfActiveLanguageProfileNotifySink,
-                  public ITfEditSession,
                   public ITfDisplayAttributeProvider {
  public:
   WeaselTSF();
@@ -84,9 +83,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite,
                                        ITfComposition* pComposition);
 
-  /* ITfEditSession */
-  STDMETHODIMP DoEditSession(TfEditCookie ec);
-
   /* ITfActiveLanguageProfileNotifySink */
   STDMETHODIMP OnActivated(REFCLSID clsid,
                            REFGUID guidProfile,
@@ -110,22 +106,11 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   HRESULT _SetCompartmentDWORD(const DWORD& value, const GUID guid);
 
   /* Composition */
-  void _StartComposition(com_ptr<ITfContext> pContext,
-                         BOOL fCUASWorkaroundEnabled);
-  void _EndComposition(com_ptr<ITfContext> pContext,
-                       BOOL clear,
-                       BOOL endUI = TRUE);
-  BOOL _ShowInlinePreedit(com_ptr<ITfContext> pContext,
-                          const std::shared_ptr<weasel::Context> context);
-  void _UpdateComposition(com_ptr<ITfContext> pContext);
-  bool _TryFastPathIdleUpdate();
+  void _EndComposition(BOOL clear);
   BOOL _IsComposing();
   BOOL _IsCurrentComposition(ITfComposition* pComposition);
-  void _SetComposition(com_ptr<ITfComposition> pComposition);
   void _SetCompositionPosition(const RECT& rc);
   BOOL _UpdateCompositionWindow(com_ptr<ITfContext> pContext);
-  // Publish UI data after the composition position has been updated.
-  void _FlushPendingUI();
   void _FinalizeComposition();
   void _AbortComposition(bool clear = true);
 
@@ -136,17 +121,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   /* IPC */
   bool _EnsureServerConnected(bool forceEcho = false);
 
-  /* UI */
-  void _UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
-  void _StartUI();
-  void _EndUI();
-  void _ShowUI();
-  void _HideUI();
-  com_ptr<ITfContext> _GetUIContextDocument();
-
   /* Display Attribute */
   void _ClearCompositionDisplayAttributes(TfEditCookie ec,
-                                          _In_ ITfContext* pContext);
+                                          _In_ ITfContext* pContext,
+                                          _In_ ITfRange* pRangeComposition);
   BOOL _SetCompositionDisplayAttributes(TfEditCookie ec,
                                         _In_ ITfContext* pContext,
                                         ITfRange* pRangeComposition);
@@ -159,6 +137,17 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                         bool* const scroll_next);
 
  private:
+  friend class CCandidateList;
+  friend class CUpdateCompositionEditSession;
+
+  void _UpdateComposition(ITfContext* pContext, BOOL keyEaten = FALSE);
+  bool _StartComposition(TfEditCookie ec, ITfContext* pContext);
+  void _ApplyCompositionResponse(TfEditCookie ec,
+                                 ITfContext* pContext,
+                                 const std::wstring& commit,
+                                 const weasel::Context& context,
+                                 const weasel::Status& status,
+                                 const weasel::Config& config);
   /* ui callback functions private */
   void _SelectCandidateOnCurrentPage(const size_t index);
   void _HandleMouseHoverEvent(const size_t index);
@@ -175,7 +164,10 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   BOOL _InitKeyEventSink();
   void _UninitKeyEventSink();
-  void _ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten);
+  void _ProcessKeyEvent(ITfContext* pContext,
+                        WPARAM wParam,
+                        LPARAM lParam,
+                        BOOL* pfEaten);
 
   BOOL _InitPreservedKey();
   void _UninitPreservedKey();
@@ -185,10 +177,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _UpdateLanguageBar(weasel::Status stat);
   void _ShowLanguageBar(BOOL show);
   void _EnableLanguageBar(BOOL enable);
-
-  BOOL _InsertText(com_ptr<ITfContext> pContext, const std::wstring& ext);
-
-  void _DeleteCandidateList();
 
   BOOL _InitCompartment();
   void _UninitCompartment();
@@ -211,7 +199,9 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   BOOL _fTestKeyDownPending, _fTestKeyUpPending;
 
   com_ptr<ITfContext> _pEditSessionContext;
-  std::wstring _editSessionText;
+  com_ptr<ITfContext> _pCompositionContext;
+  unsigned _focusGeneration = 0;
+  unsigned _pendingCompositionEdits = 0;
 
   com_ptr<CCompartmentEventSink> _pKeyboardCompartmentSink;
   com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
@@ -224,9 +214,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   LONG _cRef;  // COM ref count
 
-  /* CUAS Candidate Window Position Workaround */
-  BOOL _fCUASWorkaroundTested, _fCUASWorkaroundEnabled;
-
   /* Weasel Related */
   weasel::Client m_client;
   DWORD _activateFlags;
@@ -236,12 +223,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   // guidatom for the display attibute.
   TfGuidAtom _gaDisplayAttributeInput;
-  BOOL _async_edit = false;
   BOOL _committed = false;
   BOOL _isToOpenClose = false;
-  std::shared_ptr<weasel::Context> _pendingUIContext;
-  weasel::Status _pendingUIStatus;
-  bool _hasPendingUI = false;
   bool _serverConnected = false;
   ULONGLONG _lastEchoTick = 0;
   ULONGLONG _lastReconnectAttemptTick = 0;

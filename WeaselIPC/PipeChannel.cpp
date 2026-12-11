@@ -182,6 +182,7 @@ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
       buf[term_pos] = 0;
       buf[term_pos + 1] = 0;
     }
+    ctx->has_response_body = lread != 0;
   }
   _GetContext()->has_body = false;
 }

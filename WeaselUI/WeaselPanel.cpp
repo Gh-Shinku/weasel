@@ -153,18 +153,21 @@ bool WeaselPanel::IsCountingDown() const {
 void WeaselPanel::ShowWindow(int nCmdShow) {
   if (IsLoaderLockHeld() || !m_hWnd)
     return;
-  if (nCmdShow == SW_HIDE && !::IsWindowVisible(m_hWnd))
-    return;
-  ::ShowWindow(m_hWnd, nCmdShow);
-  if (m_pD2D) {
-    if (nCmdShow != SW_HIDE) {
-      // ensure window resources exist when showing
-      if (!m_pD2D->swapChain) {
-        m_pD2D->AttachWindow(m_hWnd);
-        if (!m_style.font_face.empty())
-          m_pD2D->InitDirectWriteResources();
-      }
-    }
+  const bool show = nCmdShow != SW_HIDE;
+  const bool visible = (::GetWindowLongPtr(m_hWnd, GWL_STYLE) & WS_VISIBLE) != 0;
+  if (show != visible) {
+    // ShowWindow(SW_HIDE) can activate another window during a focus change.
+    // Only an independent candidate panel may move within the topmost band.
+    const bool raise = show && !m_parent && !m_preview_mode;
+    const UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOMOVE |
+                       SWP_NOSIZE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW);
+    ::SetWindowPos(m_hWnd, raise ? HWND_TOPMOST : nullptr, 0, 0, 0, 0,
+                   flags | (raise ? 0 : SWP_NOZORDER));
+  }
+  if (show && m_pD2D && !m_pD2D->swapChain) {
+    m_pD2D->AttachWindow(m_hWnd);
+    if (!m_style.font_face.empty())
+      m_pD2D->InitDirectWriteResources();
   }
 }
 

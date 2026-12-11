@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
+#include "CandidateList.h"
 
 STDMETHODIMP WeaselTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
   return S_OK;
@@ -13,16 +14,7 @@ STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                    ITfDocumentMgr* pDocMgrPrevFocus) {
   _InitTextEditSink(pDocMgrFocus);
 
-  com_ptr<ITfDocumentMgr> pCandidateListDocumentMgr;
-  com_ptr<ITfContext> pTfContext = _GetUIContextDocument();
-  if ((nullptr != pTfContext) &&
-      SUCCEEDED(pTfContext->GetDocumentMgr(&pCandidateListDocumentMgr))) {
-    if (pCandidateListDocumentMgr != pDocMgrFocus) {
-      _HideUI();
-    } else {
-      _ShowUI();
-    }
-  }
+  _cand->OnDocumentFocus(pDocMgrFocus);
 
   return S_OK;
 }

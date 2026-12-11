@@ -8,31 +8,29 @@ static weasel::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
-void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
+void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
+                                WPARAM wParam,
+                                LPARAM lParam,
+                                BOOL* pfEaten) {
+  *pfEaten = FALSE;
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
-    *pfEaten = FALSE;
     return;
   }
 
   // Never intercept or run IPC on Windows Alt+Tab task-switching shortcut.
   if (wParam == VK_TAB && (GetKeyState(VK_MENU) & 0x8000)) {
-    *pfEaten = FALSE;
     return;
   }
 
   // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
-    *pfEaten = FALSE;
     return;
   }
   weasel::KeyEvent ke;
   GetKeyboardState(_lpbKeyState);
-  if (!ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
-    /* Unknown key event */
-    *pfEaten = FALSE;
-  } else {
+  if (ConvertKeyEvent(static_cast<UINT>(wParam), lParam, _lpbKeyState, ke)) {
     // cheet key code when vertical auto reverse happened, swap up and down
     if (_cand->GetIsReposition()) {
       if (ke.keycode == ibus::Up)
@@ -40,7 +38,8 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
       else if (ke.keycode == ibus::Down)
         ke.keycode = ibus::Up;
     }
-    if (!keyCountToSimulate)
+    const bool sendKey = !keyCountToSimulate;
+    if (sendKey)
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
 
     if (ke.keycode == ibus::Caps_Lock) {
@@ -65,6 +64,8 @@ void WeaselTSF::_ProcessKeyEvent(WPARAM wParam, LPARAM lParam, BOOL* pfEaten) {
 
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
+    if (sendKey)
+      _UpdateComposition(pContext, *pfEaten);
   }
 }
 
@@ -72,8 +73,8 @@ STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
   if (fForeground)
     m_client.FocusIn();
   else {
-    m_client.FocusOut();
     _AbortComposition();
+    m_client.FocusOut();
   }
 
   return S_OK;
@@ -98,10 +99,7 @@ STDMETHODIMP WeaselTSF::OnTestKeyDown(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  if (*pfEaten || _IsComposing() || _status.composing ||
-      !_TryFastPathIdleUpdate())
-    _UpdateComposition(pContext);
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   if (*pfEaten)
     _fTestKeyDownPending = TRUE;
   return S_OK;
@@ -116,10 +114,7 @@ STDMETHODIMP WeaselTSF::OnKeyDown(ITfContext* pContext,
     _fTestKeyDownPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (*pfEaten || _IsComposing() || _status.composing ||
-        !_TryFastPathIdleUpdate())
-      _UpdateComposition(pContext);
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
   return S_OK;
 }
@@ -133,10 +128,7 @@ STDMETHODIMP WeaselTSF::OnTestKeyUp(ITfContext* pContext,
     *pfEaten = TRUE;
     return S_OK;
   }
-  _ProcessKeyEvent(wParam, lParam, pfEaten);
-  if (*pfEaten || _IsComposing() || _status.composing ||
-      !_TryFastPathIdleUpdate())
-    _UpdateComposition(pContext);
+  _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   if (*pfEaten)
     _fTestKeyUpPending = TRUE;
   return S_OK;
@@ -151,10 +143,7 @@ STDMETHODIMP WeaselTSF::OnKeyUp(ITfContext* pContext,
     _fTestKeyUpPending = FALSE;
     *pfEaten = TRUE;
   } else {
-    _ProcessKeyEvent(wParam, lParam, pfEaten);
-    if (!_async_edit && (*pfEaten || _IsComposing() || _status.composing ||
-                         !_TryFastPathIdleUpdate()))
-      _UpdateComposition(pContext);
+    _ProcessKeyEvent(pContext, wParam, lParam, pfEaten);
   }
   return S_OK;
 }

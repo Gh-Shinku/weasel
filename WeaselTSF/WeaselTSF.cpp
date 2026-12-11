@@ -30,8 +30,6 @@ WeaselTSF::WeaselTSF() {
   _fTestKeyDownPending = FALSE;
   _fTestKeyUpPending = FALSE;
 
-  _fCUASWorkaroundTested = _fCUASWorkaroundEnabled = FALSE;
-
   _cand = new CCandidateList(this);
 
   DllAddRef();
@@ -62,8 +60,6 @@ STDMETHODIMP WeaselTSF::QueryInterface(REFIID riid, void** ppvObject) {
     *ppvObject = (ITfKeyEventSink*)this;
   else if (IsEqualIID(riid, IID_ITfCompositionSink))
     *ppvObject = (ITfCompositionSink*)this;
-  else if (IsEqualIID(riid, IID_ITfEditSession))
-    *ppvObject = (ITfEditSession*)this;
   else if (IsEqualIID(riid, IID_ITfThreadFocusSink))
     *ppvObject = (ITfThreadFocusSink*)this;
   else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider))
@@ -97,6 +93,7 @@ STDMETHODIMP WeaselTSF::Activate(ITfThreadMgr* pThreadMgr,
 }
 
 STDMETHODIMP WeaselTSF::Deactivate() {
+  _AbortComposition();
   m_client.EndSession();
 
   _InitTextEditSink(com_ptr<ITfDocumentMgr>());
@@ -234,7 +231,7 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
     _ShowLanguageBar(TRUE);
     _UpdateLanguageBar(_status);
   } else {
-    _DeleteCandidateList();
+    _AbortComposition();
     _ShowLanguageBar(FALSE);
   }
   return S_OK;

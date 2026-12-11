@@ -246,10 +246,8 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
     if (_isToOpenClose) {
       BOOL isOpen = _IsKeyboardOpen();
       // clear composition when close keyboard
-      if (!isOpen && _pEditSessionContext) {
-        m_client.ClearComposition();
-        _EndComposition(_pEditSessionContext, true);
-      }
+      if (!isOpen)
+        _AbortComposition();
       _EnableLanguageBar(isOpen);
       _UpdateLanguageBar(_status);
     } else {
@@ -261,7 +259,7 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
                                    ? ID_WEASELTRAY_ENABLE_ASCII
                                    : ID_WEASELTRAY_DISABLE_ASCII);
       if (_pEditSessionContext)
-        m_client.ClearComposition();
+        _AbortComposition();
       _UpdateLanguageBar(_status);
     }
   } else if (IsEqualGUID(guidCompartment,

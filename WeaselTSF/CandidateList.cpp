@@ -74,7 +74,13 @@ STDMETHODIMP CCandidateList::GetGUID(GUID* pguid) {
 }
 
 STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
-  if (showCandidateWindow)
+  bool show = showCandidateWindow && _uiStarted && _pbShow &&
+              _ui->status().composing && _documentFocused;
+  if (show && !_tsf->isImmersive()) {
+    const HWND foreground = ::GetForegroundWindow();
+    show = foreground && ::GetAncestor(_contextWindow, GA_ROOT) == foreground;
+  }
+  if (show)
     _ui->Show();
   else
     _ui->Hide();
@@ -96,15 +102,7 @@ STDMETHODIMP CCandidateList::GetUpdatedFlags(DWORD* pdwFlags) {
 }
 
 STDMETHODIMP CCandidateList::GetDocumentMgr(ITfDocumentMgr** ppdim) {
-  *ppdim = nullptr;
-  auto pThreadMgr = _tsf->_GetThreadMgr();
-  if (pThreadMgr == nullptr) {
-    return E_FAIL;
-  }
-  if (FAILED(pThreadMgr->GetFocus(ppdim)) || (*ppdim == nullptr)) {
-    return E_FAIL;
-  }
-  return S_OK;
+  return _pDocumentMgr.CopyTo(ppdim) == S_OK && *ppdim ? S_OK : E_FAIL;
 }
 
 STDMETHODIMP CCandidateList::GetCount(UINT* pCandidateCount) {
@@ -161,13 +159,13 @@ STDMETHODIMP CCandidateList::SetSelection(UINT nIndex) {
 }
 
 STDMETHODIMP CCandidateList::Finalize(void) {
+  EndUI();
   Destroy();
   return S_OK;
 }
 
 STDMETHODIMP CCandidateList::Abort(void) {
   _tsf->_AbortComposition(true);
-  Destroy();
   return S_OK;
 }
 
@@ -199,23 +197,22 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
 }
 
 void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  if (_ui->style().inline_preedit) {
-    _ui->style().client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
-  } else {
-    _ui->style().client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
-  }
+  if (_style.inline_preedit)
+    _style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+  else
+    _style.client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
 
-  /// In UWP, candidate window will only be shown
-  /// if it is owned by active view window
-  //_UpdateOwner();
-  _ui->Update(ctx, status);
+  const bool styleChanged = _ui->style() != _style;
+  if (styleChanged)
+    _ui->style() = _style;
+  if (styleChanged && _ui->ctx() == ctx && _ui->status() == status)
+    _ui->Refresh();
+  else
+    _ui->Update(ctx, status);
   if (_uiStarted)
     _UpdateUIElement();
 
-  if (status.composing)
-    Show(_pbShow);
-  else
-    Show(FALSE);
+  Show(TRUE);
 }
 
 void CCandidateList::UpdateStyle(const UIStyle& sty) {
@@ -234,7 +231,6 @@ void CCandidateList::Destroy() {
 }
 
 void CCandidateList::DestroyAll() {
-  // EndUI();
   Show(FALSE);
   _DisposeUIWindowAll();
 }
@@ -243,28 +239,9 @@ UIStyle& CCandidateList::style() {
   return _style;
 }
 
-HWND CCandidateList::_GetActiveWnd() {
-  com_ptr<ITfDocumentMgr> pDocumentMgr;
-  com_ptr<ITfContext> pContext;
-  com_ptr<ITfContextView> pContextView;
-  com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
-
-  HWND w = NULL;
-
-  // Reset current context
-  _pContextDocument = nullptr;
-
-  if (pThreadMgr != nullptr && SUCCEEDED(pThreadMgr->GetFocus(&pDocumentMgr)) &&
-      SUCCEEDED(pDocumentMgr->GetTop(&pContext)) &&
-      SUCCEEDED(pContext->GetActiveView(&pContextView))) {
-    // Set current context
-    _pContextDocument = pContext;
-    pContextView->GetWnd(&w);
-  }
-
-  if (w == NULL)
-    w = ::GetFocus();
-  return w;
+void CCandidateList::OnDocumentFocus(ITfDocumentMgr* pDocMgr) {
+  _documentFocused = pDocMgr && _pDocumentMgr == pDocMgr;
+  Show(TRUE);
 }
 
 HRESULT CCandidateList::_UpdateUIElement() {
@@ -284,49 +261,74 @@ HRESULT CCandidateList::_UpdateUIElement() {
   return S_OK;
 }
 
-void CCandidateList::StartUI() {
-  if (_uiStarted)
-    return;
-
+void CCandidateList::StartUI(ITfContext* pContext) {
   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
-  if (!pThreadMgr) {
+  if (!pThreadMgr)
     return;
+
+  if (_pContextDocument != pContext) {
+    EndUI();
+    _pContextDocument = pContext;
   }
-
-  com_ptr<ITfUIElementMgr> pUIElementMgr;
-  auto hr = pThreadMgr->QueryInterface(&pUIElementMgr);
-  if (FAILED(hr))
-    return;
-
-  if (pUIElementMgr == NULL) {
-    return;
-  }
-
+  if (!_pDocumentMgr)
+    pContext->GetDocumentMgr(&_pDocumentMgr);
   if (!_ui->uiCallback())
     _ui->SetUICallBack([this](size_t* const sel, size_t* const hov,
                               bool* const next, bool* const scroll_next) {
       _tsf->HandleUICallback(sel, hov, next, scroll_next);
     });
-  if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
-    return;
-  _uiStarted = true;
-  // pUIElementMgr->UpdateUIElement(uiid);
-  if (_pbShow) {
-    _ui->style() = _style;
-    _MakeUIWindow();
-    if (!_ui_warmed_up && _ui->hwnd() != nullptr) {
-      // Warm up render resources before first visible paint in TSF path.
-      _ui->Refresh();
-      _ui->Hide();
-      _ui_warmed_up = true;
+  if (!_uiStarted) {
+    com_ptr<ITfUIElementMgr> pUIElementMgr;
+    if (FAILED(pThreadMgr->QueryInterface(&pUIElementMgr)))
+      return;
+    _pbShow = TRUE;
+    if (FAILED(pUIElementMgr->BeginUIElement(this, &_pbShow, &uiid)))
+      return;
+    _uiStarted = true;
+  }
+
+  com_ptr<ITfDocumentMgr> focusedDocument;
+  pThreadMgr->GetFocus(&focusedDocument);
+  _documentFocused = focusedDocument && focusedDocument == _pDocumentMgr;
+  if (_pbShow && _documentFocused) {
+    if (!::IsWindow(_contextWindow)) {
+      com_ptr<ITfContextView> view;
+      if (pContext->GetActiveView(&view) == S_OK && view)
+        view->GetWnd(&_contextWindow);
+      if (!::IsWindow(_contextWindow))
+        _contextWindow = ::GetFocus();
+      if (!::IsWindow(_contextWindow)) {
+        const HWND foreground = ::GetForegroundWindow();
+        if (::GetWindowThreadProcessId(foreground, nullptr) ==
+            ::GetCurrentThreadId()) {
+          _contextWindow = foreground;
+        }
+      }
+    }
+    // Immersive hosts require an owned window. Desktop hosts can use an
+    // independent popup, so showing or closing it cannot reorder the owner.
+    if (!_ui->hwnd() ||
+        (_tsf->isImmersive() &&
+         ::GetWindow(_ui->hwnd(), GW_OWNER) != _contextWindow)) {
+      const HWND owner = _tsf->isImmersive() ? _contextWindow : nullptr;
+      const HWND previous = _ui->hwnd();
+      _ui->style() = _style;
+      if (_ui->Create(owner) && _ui->hwnd() != previous)
+        _ui->Refresh();
     }
   }
 }
 
 void CCandidateList::EndUI() {
-  if (!_uiStarted)
+  const bool wasStarted = _uiStarted;
+  _uiStarted = false;
+  _documentFocused = false;
+  _contextWindow = nullptr;
+  _pDocumentMgr.Release();
+  _pContextDocument.Release();
+  _ui->Hide();
+  if (!wasStarted)
     return;
-
   com_ptr<ITfThreadMgr> pThreadMgr = _tsf->_GetThreadMgr();
   if (pThreadMgr) {
     com_ptr<ITfUIElementMgr> emgr;
@@ -336,13 +338,6 @@ void CCandidateList::EndUI() {
     if (emgr != NULL)
       emgr->EndUIElement(uiid);
   }
-  _uiStarted = false;
-  if (_ui)
-    _ui->Hide();
-}
-
-com_ptr<ITfContext> CCandidateList::GetContextDocument() {
-  return _pContextDocument;
 }
 
 void CCandidateList::_DisposeUIWindow() {
@@ -360,40 +355,6 @@ void CCandidateList::_DisposeUIWindowAll() {
 
   // call _ui->Destroy(true) to clean resources
   _ui->Destroy(true);
-  _ui_warmed_up = false;
-}
-
-void CCandidateList::_MakeUIWindow() {
-  HWND p = _GetActiveWnd();
-  _ui->Create(p);
-}
-
-void WeaselTSF::_UpdateUI(const Context& ctx, const Status& status) {
-  _cand->UpdateUI(ctx, status);
-}
-
-void WeaselTSF::_StartUI() {
-  _cand->StartUI();
-}
-
-void WeaselTSF::_EndUI() {
-  _cand->EndUI();
-}
-
-void WeaselTSF::_ShowUI() {
-  _cand->Show(TRUE);
-}
-
-void WeaselTSF::_HideUI() {
-  _cand->Show(FALSE);
-}
-
-com_ptr<ITfContext> WeaselTSF::_GetUIContextDocument() {
-  return _cand->GetContextDocument();
-}
-
-void WeaselTSF::_DeleteCandidateList() {
-  _cand->Destroy();
 }
 
 void WeaselTSF::_SelectCandidateOnCurrentPage(size_t index) {

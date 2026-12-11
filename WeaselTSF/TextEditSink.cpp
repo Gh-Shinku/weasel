@@ -1,20 +1,14 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
 
-static BOOL IsRangeCovered(TfEditCookie ec,
-                           ITfRange* pRangeTest,
-                           ITfRange* pRangeCover) {
-  LONG lResult;
-
-  if (pRangeCover->CompareStart(ec, pRangeTest, TF_ANCHOR_START, &lResult) !=
-          S_OK ||
-      lResult > 0)
-    return FALSE;
-  if (pRangeCover->CompareEnd(ec, pRangeTest, TF_ANCHOR_END, &lResult) !=
-          S_OK ||
-      lResult < 0)
-    return FALSE;
-  return TRUE;
+static bool IsSelectionOutside(TfEditCookie ec,
+                               ITfRange* selection,
+                               ITfRange* composition) {
+  LONG start, end;
+  return composition->CompareStart(ec, selection, TF_ANCHOR_START, &start) ==
+             S_OK &&
+         composition->CompareEnd(ec, selection, TF_ANCHOR_END, &end) == S_OK &&
+         (start > 0 || end < 0);
 }
 
 STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
@@ -32,14 +26,17 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
       TF_SELECTION tfSelection;
       ULONG cFetched;
 
-      if (pContext->GetSelection(ecReadOnly, TF_DEFAULT_SELECTION, 1,
+      if (pContext == _pCompositionContext &&
+          pContext->GetSelection(ecReadOnly, TF_DEFAULT_SELECTION, 1,
                                  &tfSelection, &cFetched) == S_OK &&
           cFetched == 1) {
-        ITfRange* pRangeComposition;
-        if (_pComposition->GetRange(&pRangeComposition) == S_OK) {
-          if (!IsRangeCovered(ecReadOnly, tfSelection.range, pRangeComposition))
-            _EndComposition(pContext, true);
-          pRangeComposition->Release();
+        com_ptr<ITfRange> pRangeComposition;
+        if (tfSelection.range &&
+            _pComposition->GetRange(&pRangeComposition) == S_OK &&
+            pRangeComposition) {
+          if (IsSelectionOutside(ecReadOnly, tfSelection.range,
+                                 pRangeComposition))
+            _AbortComposition();
         }
         if (tfSelection.range)
           tfSelection.range->Release();
@@ -64,7 +61,7 @@ STDMETHODIMP WeaselTSF::OnLayoutChange(ITfContext* pContext,
   if (!_IsComposing())
     return S_OK;
 
-  if (pContext != _pTextEditSinkContext)
+  if (pContext != _pCompositionContext)
     return S_OK;
 
   if (lcode == TF_LC_CHANGE)

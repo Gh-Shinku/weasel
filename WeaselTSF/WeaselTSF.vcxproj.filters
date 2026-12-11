@@ -92,6 +92,12 @@
     <ClInclude Include="EditSession.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="PreeditRange.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="KeyboardOpenPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="CandidateList.h">
       <Filter>Header Files</Filter>
     </ClInclude>

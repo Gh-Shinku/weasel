@@ -139,6 +139,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
  private:
   friend class CCandidateList;
   friend class CUpdateCompositionEditSession;
+  friend class CGetTextExtentEditSession;
 
   bool _UpdateComposition(ITfContext* pContext, BOOL keyEaten = FALSE);
   bool _StartComposition(TfEditCookie ec, ITfContext* pContext);
@@ -148,6 +149,12 @@ class WeaselTSF : public ITfTextInputProcessorEx,
                                  const weasel::Context& context,
                                  const weasel::Status& status,
                                  const weasel::Config& config);
+  bool _UpdateInlinePreedit(TfEditCookie ec,
+                            ITfContext* context,
+                            const weasel::Text& preedit);
+  bool _EndInlinePreedit(TfEditCookie ec, ITfContext* context);
+  void _InvalidateComposition(bool clear = false);
+  void _UpdatePreeditDocument(ITfContext* context);
   /* ui callback functions private */
   void _SelectCandidateOnCurrentPage(const size_t index);
   void _HandleMouseHoverEvent(const size_t index);
@@ -200,12 +207,13 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   com_ptr<ITfContext> _pEditSessionContext;
   com_ptr<ITfContext> _pCompositionContext;
   std::wstring _inlinePreedit;
+  bool _useFloatingPreedit = false;
   bool _resetEngineComposition = false;
   unsigned _focusGeneration = 0;
   unsigned _pendingCompositionEdits = 0;
 
   com_ptr<CCompartmentEventSink> _pKeyboardCompartmentSink;
-  com_ptr<CCompartmentEventSink> _pConvertionCompartmentSink;
+  bool _reopeningKeyboard = false;
 
   com_ptr<ITfComposition> _pComposition;
 

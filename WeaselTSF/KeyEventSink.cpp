@@ -36,6 +36,7 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
     return;
   }
 
+  _UpdatePreeditDocument(pContext);
   if (!_EnsureServerConnected()) {
     // Let Windows handle shortcuts, but keep printable key-down events from
     // entering the document in the middle of an unresolved composition.

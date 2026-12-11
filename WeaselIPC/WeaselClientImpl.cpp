@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "WeaselClientImpl.h"
 #include <StringAlgorithm.hpp>
+#include <WeaselInputTrace.h>
 
 using namespace weasel;
 
@@ -80,7 +81,11 @@ bool ClientImpl::ClearComposition() {
     PipeMessage req{WEASEL_IPC_CLEAR_COMPOSITION, 0, session_id};
     channel.Transact(req);
     return true;
-  } catch (DWORD) {
+  } catch (DWORD error) {
+    WEASEL_INPUT_TRACE("IPCFailure",
+                       TraceLoggingUInt32(WEASEL_IPC_CLEAR_COMPOSITION,
+                                          "Command"),
+                       TraceLoggingUInt32(error, "Win32Error"));
     return false;
   }
 }
@@ -183,13 +188,18 @@ bool ClientImpl::Echo() {
   DWORD serverEcho;
   try {
     serverEcho = channel.Transact(request);
-  } catch (DWORD) {
+  } catch (DWORD error) {
+    WEASEL_INPUT_TRACE("IPCFailure",
+                       TraceLoggingUInt32(WEASEL_IPC_ECHO, "Command"),
+                       TraceLoggingUInt32(error, "Win32Error"));
     return false;
   }
   // Keep the session across transport errors. Discard it only after the
   // server has replied that this session no longer exists.
   if (serverEcho == session_id)
     return true;
+  WEASEL_INPUT_TRACE("RimeSessionExpired",
+                     TraceLoggingUInt32(session_id, "Session"));
   session_id = 0;
   return false;
 }
@@ -216,7 +226,9 @@ LRESULT ClientImpl::_SendMessage(WEASEL_IPC_COMMAND Msg,
   try {
     PipeMessage req{Msg, wParam, lParam};
     return channel.Transact(req);
-  } catch (DWORD /* ex */) {
+  } catch (DWORD error) {
+    WEASEL_INPUT_TRACE("IPCFailure", TraceLoggingUInt32(Msg, "Command"),
+                       TraceLoggingUInt32(error, "Win32Error"));
     return 0;
   }
 }

@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 
 #include <WeaselIPCData.h>
+#include <WeaselInputTrace.h>
 #include <thread>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -9,6 +10,11 @@
 #include "LanguageBar.h"
 #include "Compartment.h"
 #include "ResponseParser.h"
+
+namespace {
+SRWLOCK inputTraceLock = SRWLOCK_INIT;
+unsigned inputTraceUsers = 0;
+}  // namespace
 
 static void error_message(const WCHAR* msg) {
   static DWORD next_tick = 0;
@@ -20,6 +26,10 @@ static void error_message(const WCHAR* msg) {
 }
 
 WeaselTSF::WeaselTSF() {
+  AcquireSRWLockExclusive(&inputTraceLock);
+  if (inputTraceUsers++ == 0)
+    TraceLoggingRegister(g_weaselInputTrace);
+  ReleaseSRWLockExclusive(&inputTraceLock);
   _cRef = 1;
 
   _dwThreadMgrEventSinkCookie = TF_INVALID_COOKIE;
@@ -36,6 +46,10 @@ WeaselTSF::WeaselTSF() {
 }
 
 WeaselTSF::~WeaselTSF() {
+  AcquireSRWLockExclusive(&inputTraceLock);
+  if (--inputTraceUsers == 0)
+    TraceLoggingUnregister(g_weaselInputTrace);
+  ReleaseSRWLockExclusive(&inputTraceLock);
   DllRelease();
 }
 
@@ -169,6 +183,8 @@ ExitError:
 }
 
 STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
+  WEASEL_INPUT_TRACE("ThreadFocus", TraceLoggingBool(true, "Focused"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   const ULONGLONG now = GetTickCount64();
   constexpr ULONGLONG kToggleRegRefreshMs = 5000;
   if (_lastToggleRegTick == 0 ||
@@ -202,6 +218,8 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
   return S_OK;
 }
 STDMETHODIMP WeaselTSF::OnKillThreadFocus() {
+  WEASEL_INPUT_TRACE("ThreadFocus", TraceLoggingBool(false, "Focused"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   _AbortComposition();
   return S_OK;
 }
@@ -251,6 +269,7 @@ bool WeaselTSF::_EnsureServerConnected(bool forceEcho) {
       (now - _lastEchoTick) < kEchoIntervalMs) {
     return true;
   }
+  WeaselInputTraceTimer timer("ServerConnectionCheck");
   if (!m_client.Echo()) {
     _serverConnected = false;
     _lastEchoTick = 0;

@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
+#include <WeaselInputTrace.h>
 
 static bool IsSelectionOutside(TfEditCookie ec,
                                ITfRange* selection,
@@ -34,6 +35,9 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
             pRangeComposition) {
           if (IsSelectionOutside(ecReadOnly, tfSelection.range,
                                  pRangeComposition)) {
+            WEASEL_INPUT_TRACE(
+                "SelectionOutsideComposition",
+                TraceLoggingUInt32(_focusGeneration, "Generation"));
             DLOG(INFO) << "Host selection moved outside the TSF composition";
             _AbortComposition();
           }

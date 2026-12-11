@@ -2,6 +2,7 @@
 #include "WeaselIPC.h"
 #include "WeaselTSF.h"
 #include <KeyEvent.h>
+#include <WeaselInputTrace.h>
 #include "CandidateList.h"
 
 static weasel::KeyEvent prevKeyEvent;
@@ -20,6 +21,7 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
                                 WPARAM wParam,
                                 LPARAM lParam,
                                 BOOL* pfEaten) {
+  WeaselInputTraceTimer timer("KeyDispatch");
   *pfEaten = FALSE;
   const auto keepCompositionKey = [&] {
     return (_status.composing || _IsComposing()) &&
@@ -59,8 +61,10 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
         ke.keycode = ibus::Up;
     }
     const bool sendKey = !keyCountToSimulate;
-    if (sendKey)
+    if (sendKey) {
+      WeaselInputTraceTimer ipcTimer("KeyIPC");
       *pfEaten = (BOOL)m_client.ProcessKeyEvent(ke);
+    }
 
     if (ke.keycode == ibus::Caps_Lock) {
       if (prevKeyEvent.keycode == ibus::Caps_Lock && prevfEaten == TRUE &&
@@ -91,6 +95,8 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
 }
 
 STDMETHODIMP WeaselTSF::OnSetFocus(BOOL fForeground) {
+  WEASEL_INPUT_TRACE("KeyFocus", TraceLoggingBool(fForeground, "Foreground"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   if (fForeground)
     m_client.FocusIn();
   else {

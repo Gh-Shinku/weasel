@@ -2,6 +2,7 @@
 #include "WeaselTSF.h"
 #include "EditSession.h"
 #include "CandidateList.h"
+#include <utility>
 
 namespace {
 HRESULT GetSelectionRange(TfEditCookie ec,
@@ -22,6 +23,91 @@ void SetCaret(TfEditCookie ec, ITfContext* context, ITfRange* range) {
   selection.range = range;
   selection.style.ase = TF_AE_NONE;
   context->SetSelection(ec, 1, &selection);
+}
+
+void SetPreeditCaret(TfEditCookie ec,
+                     ITfContext* context,
+                     ITfRange* range,
+                     const weasel::Text& preedit) {
+  LONG cursor = -1;
+  for (const auto& attribute : preedit.attributes) {
+    if (attribute.type == weasel::HIGHLIGHTED) {
+      cursor = attribute.range.cursor;
+      break;
+    }
+  }
+
+  const LONG length = static_cast<LONG>(preedit.str.size());
+  if (cursor < 0 || cursor >= length) {
+    if (range->Collapse(ec, TF_ANCHOR_END) == S_OK)
+      SetCaret(ec, context, range);
+    return;
+  }
+
+  // Some text stores accept Collapse but fail or truncate ShiftStart. The
+  // resulting range must not become the selection unless the shift completed.
+  LONG shifted = 0;
+  if (range->Collapse(ec, TF_ANCHOR_START) == S_OK &&
+      (cursor == 0 ||
+       (range->ShiftStart(ec, cursor, &shifted, nullptr) == S_OK &&
+        shifted == cursor))) {
+    SetCaret(ec, context, range);
+  }
+}
+
+bool RangeMatchesPreedit(TfEditCookie ec,
+                         ITfRange* range,
+                         const std::wstring& preedit) {
+  std::wstring text(preedit.size() + 1, L'\0');
+  ULONG count = 0;
+  return range->GetText(ec, 0, text.data(), static_cast<ULONG>(text.size()),
+                        &count) == S_OK &&
+         text.compare(0, count, preedit) == 0;
+}
+
+bool SyncPreeditRange(TfEditCookie ec,
+                      ITfComposition* composition,
+                      ITfRange* writtenRange,
+                      const std::wstring& preedit,
+                      ITfRange** updatedRange) {
+  com_ptr<ITfRange> range;
+  if (composition->GetRange(&range) != S_OK || !range)
+    return false;
+
+  // Some hosts leave the composition end at the old boundary after SetText.
+  // Extend it only if the whole proposed range contains exactly our preedit.
+  LONG endOrder;
+  if (range->CompareEnd(ec, writtenRange, TF_ANCHOR_END, &endOrder) == S_OK &&
+      endOrder != 0 && RangeMatchesPreedit(ec, writtenRange, preedit)) {
+    if (composition->ShiftEnd(ec, writtenRange) != S_OK)
+      return false;
+    range = writtenRange;
+  }
+
+  com_ptr<ITfRangeACP> acp;
+  if (range->QueryInterface(&acp) == S_OK && acp) {
+    LONG start, length;
+    if (acp->GetExtent(&start, &length) == S_OK &&
+        length != static_cast<LONG>(preedit.size())) {
+      com_ptr<ITfRange> expanded;
+      com_ptr<ITfRangeACP> expandedAcp;
+      if (range->Clone(&expanded) != S_OK ||
+          !expanded ||
+          expanded->QueryInterface(&expandedAcp) != S_OK ||
+          !expandedAcp ||
+          expandedAcp->SetExtent(start, static_cast<LONG>(preedit.size())) !=
+              S_OK) {
+        return false;
+      }
+      if (!RangeMatchesPreedit(ec, expanded, preedit) ||
+          composition->ShiftEnd(ec, expanded) != S_OK) {
+        return false;
+      }
+      range = expanded;
+    }
+  }
+  *updatedRange = range.Detach();
+  return true;
 }
 
 bool GetCompositionRect(TfEditCookie ec,
@@ -146,6 +232,9 @@ void WeaselTSF::_ApplyCompositionResponse(TfEditCookie ec,
     com_ptr<ITfRange> range;
     bool inserted = false;
     if (composition && composition->GetRange(&range) == S_OK && range) {
+      // The host may terminate the composition from inside SetText. Committed
+      // text must survive that callback even when it equals the old preedit.
+      _inlinePreedit.clear();
       _ClearCompositionDisplayAttributes(ec, pContext, range);
       inserted = range->SetText(ec, 0, commit.c_str(),
                                 static_cast<LONG>(commit.length())) == S_OK;
@@ -190,27 +279,28 @@ void WeaselTSF::_ApplyCompositionResponse(TfEditCookie ec,
     _StartComposition(ec, pContext);
 
   if (_pComposition && config.inline_preedit) {
+    com_ptr<ITfComposition> composition = _pComposition;
     com_ptr<ITfRange> range;
     const auto& preedit = context.preedit;
-    if (_pComposition->GetRange(&range) == S_OK && range &&
-        range->SetText(ec, 0, preedit.str.c_str(),
-                       static_cast<LONG>(preedit.str.length())) == S_OK) {
-      _SetCompositionDisplayAttributes(ec, pContext, range);
-      LONG cursor = -1;
-      for (const auto& attribute : preedit.attributes) {
-        if (attribute.type == weasel::HIGHLIGHTED) {
-          cursor = attribute.range.cursor;
-          break;
+    if (composition->GetRange(&range) == S_OK && range) {
+      bool updated = true;
+      if (_inlinePreedit != preedit.str) {
+        auto previous = std::exchange(_inlinePreedit, preedit.str);
+        updated =
+            range->SetText(ec, 0, preedit.str.c_str(),
+                           static_cast<LONG>(preedit.str.length())) == S_OK;
+        if (!updated && _IsCurrentComposition(composition))
+          _inlinePreedit = std::move(previous);
+      }
+      if (updated && _IsCurrentComposition(composition)) {
+        com_ptr<ITfRange> fullRange;
+        if (SyncPreeditRange(ec, composition, range, preedit.str, &fullRange) &&
+            _IsCurrentComposition(composition)) {
+          _SetCompositionDisplayAttributes(ec, pContext, fullRange);
+          if (_IsCurrentComposition(composition))
+            SetPreeditCaret(ec, pContext, fullRange, preedit);
         }
       }
-      if (cursor < 0) {
-        range->Collapse(ec, TF_ANCHOR_END);
-      } else {
-        LONG shifted;
-        range->Collapse(ec, TF_ANCHOR_START);
-        range->ShiftStart(ec, cursor, &shifted, nullptr);
-      }
-      SetCaret(ec, pContext, range);
     }
   }
 
@@ -274,14 +364,41 @@ void WeaselTSF::_SetCompositionPosition(const RECT& rc) {
 
 STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
                                                 ITfComposition* pComposition) {
-  if (_IsCurrentComposition(pComposition))
-    _FinalizeComposition();
+  if (!_IsCurrentComposition(pComposition))
+    return S_OK;
+
+  com_ptr<ITfContext> context = _pCompositionContext;
+  std::wstring preedit = std::move(_inlinePreedit);
+  _FinalizeComposition();
+  if (preedit.empty())
+    return S_OK;
+
+  // The host has removed TSF's composing property. Erase our temporary text
+  // while we still have a write cookie, but preserve any host edits to it.
+  com_ptr<ITfRange> range;
+  if (pComposition->GetRange(&range) == S_OK && range) {
+    if (RangeMatchesPreedit(ecWrite, range, preedit)) {
+      _ClearCompositionDisplayAttributes(ecWrite, context, range);
+      if (range->SetText(ecWrite, TF_ST_CORRECTION, L"", 0) == S_OK)
+        return S_OK;
+    }
+  }
+
+  // The document now owns the text. Drop queued edits and clear Rime before
+  // the next key; the termination callback runs under the host's write lock.
+  ++_focusGeneration;
+  _pendingCompositionEdits = 0;
+  _status.composing = false;
+  _resetEngineComposition = true;
+  DLOG(INFO) << "Host terminated inline preedit with document changes";
+  _cand->EndUI();
   return S_OK;
 }
 
 void WeaselTSF::_AbortComposition(bool clear) {
-  const bool composing =
-      _IsComposing() || _status.composing || _pendingCompositionEdits != 0;
+  const bool composing = _IsComposing() || _status.composing ||
+                         _pendingCompositionEdits != 0 ||
+                         _resetEngineComposition;
   ++_focusGeneration;
   _pendingCompositionEdits = 0;
   _hasLastInputRect = false;
@@ -293,12 +410,13 @@ void WeaselTSF::_AbortComposition(bool clear) {
   if (isImmersive())
     _cand->Destroy();
   if (composing)
-    m_client.ClearComposition();
+    _resetEngineComposition = !m_client.ClearComposition();
 }
 
 void WeaselTSF::_FinalizeComposition() {
   _pComposition.Release();
   _pCompositionContext.Release();
+  _inlinePreedit.clear();
 }
 
 BOOL WeaselTSF::_IsComposing() {

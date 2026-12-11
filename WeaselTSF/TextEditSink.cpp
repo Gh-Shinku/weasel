@@ -35,8 +35,10 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
             _pComposition->GetRange(&pRangeComposition) == S_OK &&
             pRangeComposition) {
           if (IsSelectionOutside(ecReadOnly, tfSelection.range,
-                                 pRangeComposition))
+                                 pRangeComposition)) {
+            DLOG(INFO) << "Host selection moved outside the TSF composition";
             _AbortComposition();
+          }
         }
         if (tfSelection.range)
           tfSelection.range->Release();

@@ -183,6 +183,8 @@ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
       buf[term_pos + 1] = 0;
     }
     ctx->has_response_body = lread != 0;
+  } else if (lread != rec_len) {
+    _ThrowCode(static_cast<DWORD>(ERROR_INVALID_DATA));
   }
   _GetContext()->has_body = false;
 }

@@ -115,7 +115,7 @@ class Client {
   // 终止服务
   void ShutdownServer();
   // 發起會話
-  void StartSession();
+  bool StartSession();
   // 結束會話
   void EndSession();
   // 進入維護模式

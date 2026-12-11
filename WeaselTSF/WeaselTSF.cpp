@@ -180,7 +180,7 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
     _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
   }
   _hasLastInputRect = false;
-  // Never trigger _Reconnect() / StartSession() during focus transitions
+  // Never start a new session during focus transitions
   // (e.g. Alt-Tab switcher or non-typing windows with no active session).
   if (m_client.Echo()) {
     _serverConnected = true;
@@ -237,17 +237,6 @@ STDMETHODIMP WeaselTSF::OnActivated(REFCLSID clsid,
   return S_OK;
 }
 
-void WeaselTSF::_Reconnect() {
-  m_client.Disconnect();
-  m_client.Connect(NULL);
-  m_client.StartSession();
-  weasel::ResponseParser parser(NULL, NULL, &_status, NULL, &_cand->style());
-  bool ok = m_client.GetResponseData(std::ref(parser));
-  if (ok) {
-    _UpdateLanguageBar(_status);
-  }
-}
-
 static unsigned int retry = 0;
 
 bool WeaselTSF::_EnsureServerConnected(bool forceEcho) {
@@ -266,7 +255,22 @@ bool WeaselTSF::_EnsureServerConnected(bool forceEcho) {
       return false;
     }
     _lastReconnectAttemptTick = now;
-    _Reconnect();
+    if (m_client.StartSession()) {
+      weasel::ResponseParser parser(nullptr, nullptr, &_status, nullptr,
+                                    &_cand->style());
+      if (m_client.GetResponseData(std::ref(parser))) {
+        if (_pComposition || _pendingCompositionEdits) {
+          DLOG(INFO) << "Rime session restarted with an active TSF composition";
+          _AbortComposition();
+        }
+        _resetEngineComposition = false;
+        _UpdateLanguageBar(_status);
+      }
+      _serverConnected = true;
+      _lastEchoTick = GetTickCount64();
+      retry = 0;
+      return true;
+    }
     retry++;
     if (retry >= 6) {
       HANDLE hMutex = CreateMutex(NULL, TRUE, L"WeaselDeployerExclusiveMutex");
@@ -300,12 +304,6 @@ bool WeaselTSF::_EnsureServerConnected(bool forceEcho) {
         CloseHandle(hMutex);
       }
       retry = 0;
-    }
-    if (m_client.Echo()) {
-      _serverConnected = true;
-      _lastEchoTick = GetTickCount64();
-      retry = 0;
-      return true;
     }
     return false;
   } else {

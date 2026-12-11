@@ -15,8 +15,6 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
                                   TfEditCookie ecReadOnly,
                                   ITfEditRecord* pEditRecord) {
   BOOL fSelectionChanged;
-  IEnumTfRanges* pEnumTextChanges;
-  ITfRange* pRange;
 
   /* did the selection change? */
   if (pEditRecord->GetSelectionStatus(&fSelectionChanged) == S_OK &&
@@ -46,24 +44,13 @@ STDMETHODIMP WeaselTSF::OnEndEdit(ITfContext* pContext,
     }
   }
 
-  /* text modification? */
-  if (pEditRecord->GetTextAndPropertyUpdates(TF_GTP_INCL_TEXT, NULL, 0,
-                                             &pEnumTextChanges) == S_OK) {
-    if (pEnumTextChanges->Next(1, &pRange, NULL) == S_OK) {
-      pRange->Release();
-    }
-    pEnumTextChanges->Release();
-  }
   return S_OK;
 }
 
 STDMETHODIMP WeaselTSF::OnLayoutChange(ITfContext* pContext,
                                        TfLayoutCode lcode,
                                        ITfContextView* pContextView) {
-  if (!_IsComposing())
-    return S_OK;
-
-  if (pContext != _pCompositionContext)
+  if (!_status.composing || pContext != _pEditSessionContext)
     return S_OK;
 
   if (lcode == TF_LC_CHANGE)

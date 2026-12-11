@@ -13,7 +13,10 @@ STDMETHODIMP WeaselTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
 STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                    ITfDocumentMgr* pDocMgrPrevFocus) {
   _InitTextEditSink(pDocMgrFocus);
-
+  com_ptr<ITfContext> context;
+  if (pDocMgrFocus)
+    pDocMgrFocus->GetTop(&context);
+  _UpdatePreeditDocument(context);
   _cand->OnDocumentFocus(pDocMgrFocus);
 
   return S_OK;
@@ -24,7 +27,15 @@ STDMETHODIMP WeaselTSF::OnPushContext(ITfContext* pContext) {
 }
 
 STDMETHODIMP WeaselTSF::OnPopContext(ITfContext* pContext) {
+  if (_pEditSessionContext == pContext || _pCompositionContext == pContext)
+    _InvalidateComposition(true);
   return S_OK;
+}
+
+void WeaselTSF::_UpdatePreeditDocument(ITfContext* context) {
+  if ((_pEditSessionContext && _pEditSessionContext != context) ||
+      (_pCompositionContext && _pCompositionContext != context))
+    _InvalidateComposition(true);
 }
 
 BOOL WeaselTSF::_InitThreadMgrEventSink() {

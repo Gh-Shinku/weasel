@@ -484,6 +484,8 @@
     <ClInclude Include="ctffunc.h" />
     <ClInclude Include="DisplayAttributeInfo.h" />
     <ClInclude Include="EditSession.h" />
+    <ClInclude Include="PreeditRange.h" />
+    <ClInclude Include="KeyboardOpenPolicy.h" />
     <ClInclude Include="EnumDisplayAttributeInfo.h" />
     <ClInclude Include="Globals.h" />
     <ClInclude Include="LanguageBar.h" />

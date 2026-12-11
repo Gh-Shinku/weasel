@@ -179,6 +179,11 @@ STDMETHODIMP WeaselTSF::OnSetThreadFocus() {
                       L"ToggleImeOnOpenClose", _ToggleImeOnOpenClose);
     _isToOpenClose = (_ToggleImeOnOpenClose == L"yes");
   }
+  if (!_isToOpenClose && !_IsKeyboardOpen()) {
+    _reopeningKeyboard = true;
+    _SetKeyboardOpen(TRUE);
+    _reopeningKeyboard = false;
+  }
   _hasLastInputRect = false;
   // Never start a new session during focus transitions
   // (e.g. Alt-Tab switcher or non-typing windows with no active session).

@@ -25,9 +25,14 @@ class CUpdateCompositionEditSession : public CEditSession {
                             : TF_ES_ASYNCDONTCARE;
     _requested = true;
     ++_pTextService->_pendingCompositionEdits;
-    HRESULT result;
-    _pContext->RequestEditSession(clientId, this, flags | TF_ES_READWRITE,
-                                  &result);
+    HRESULT result = E_FAIL;
+    const HRESULT hr = _pContext->RequestEditSession(
+        clientId, this, flags | TF_ES_READWRITE, &result);
+    if ((FAILED(hr) || FAILED(result)) &&
+        _focusGeneration == _pTextService->_focusGeneration) {
+      DLOG(INFO) << "Host rejected Weasel's TSF write session";
+      _pTextService->_InvalidateComposition(true);
+    }
   }
 
   STDMETHODIMP DoEditSession(TfEditCookie ec) {
@@ -37,12 +42,19 @@ class CUpdateCompositionEditSession : public CEditSession {
       return S_OK;
     com_ptr<ITfDocumentMgr> focusedDocument;
     com_ptr<ITfDocumentMgr> document;
+    com_ptr<ITfContext> focusedContext;
     auto threadMgr = _pTextService->_GetThreadMgr();
     if (!threadMgr || threadMgr->GetFocus(&focusedDocument) != S_OK ||
         _pContext->GetDocumentMgr(&document) != S_OK || !document ||
-        focusedDocument != document) {
+        focusedDocument != document ||
+        focusedDocument->GetTop(&focusedContext) != S_OK ||
+        focusedContext != _pContext) {
+      if (_focusGeneration == _pTextService->_focusGeneration)
+        _pTextService->_InvalidateComposition(true);
       return S_OK;
     }
+    if (_focusGeneration != _pTextService->_focusGeneration)
+      return S_OK;
     _pTextService->_ApplyCompositionResponse(ec, _pContext, commit, context,
                                              status, config);
     return S_OK;

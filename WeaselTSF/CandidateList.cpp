@@ -196,15 +196,19 @@ STDMETHODIMP CCandidateList::FinalizeExactCompositionString() {
   return E_NOTIMPL;
 }
 
-void CCandidateList::UpdateUI(const Context& ctx, const Status& status) {
-  if (_style.inline_preedit)
-    _style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
+void CCandidateList::UpdateUI(const Context& ctx,
+                             const Status& status,
+                             bool inlinePreedit) {
+  auto style = _style;
+  style.inline_preedit = inlinePreedit;
+  if (inlinePreedit)
+    style.client_caps |= weasel::INLINE_PREEDIT_CAPABLE;
   else
-    _style.client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
+    style.client_caps &= ~weasel::INLINE_PREEDIT_CAPABLE;
 
-  const bool styleChanged = _ui->style() != _style;
+  const bool styleChanged = _ui->style() != style;
   if (styleChanged)
-    _ui->style() = _style;
+    _ui->style() = std::move(style);
   if (styleChanged && _ui->ctx() == ctx && _ui->status() == status)
     _ui->Refresh();
   else

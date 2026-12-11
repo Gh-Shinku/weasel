@@ -47,7 +47,9 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   STDMETHODIMP FinalizeExactCompositionString();
 
   /* Update */
-  void UpdateUI(const weasel::Context& ctx, const weasel::Status& status);
+  void UpdateUI(const weasel::Context& ctx,
+                const weasel::Status& status,
+                bool inlinePreedit);
   void UpdateStyle(const weasel::UIStyle& sty);
   void UpdateInputPosition(RECT const& rc);
   void Destroy();

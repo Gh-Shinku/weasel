@@ -3,8 +3,7 @@
 #include "Compartment.h"
 #include <resource.h>
 #include <functional>
-#include "ResponseParser.h"
-#include "CandidateList.h"
+#include "KeyboardOpenPolicy.h"
 #include "LanguageBar.h"
 
 STDMETHODIMP CCompartmentEventSink::QueryInterface(REFIID riid,
@@ -72,6 +71,8 @@ HRESULT CCompartmentEventSink::_Advise(_In_ com_ptr<IUnknown> punk,
   return hr;
 }
 HRESULT CCompartmentEventSink::_Unadvise() {
+  if (!_compartment)
+    return S_OK;
   HRESULT hr = S_OK;
   ITfSource* pSource = nullptr;
 
@@ -164,7 +165,7 @@ HRESULT WeaselTSF::_SetKeyboardOpen(BOOL fOpen) {
   com_ptr<ITfCompartmentMgr> pCompMgr;
 
   if (_pThreadMgr->QueryInterface(&pCompMgr) == S_OK) {
-    ITfCompartment* pCompartment;
+    com_ptr<ITfCompartment> pCompartment;
     if (pCompMgr->GetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
                                  &pCompartment) == S_OK) {
       VARIANT var;
@@ -181,33 +182,34 @@ HRESULT WeaselTSF::_GetCompartmentDWORD(DWORD& value, const GUID guid) {
   HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
   if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
+    com_ptr<ITfCompartment> pCompartment;
+    hr = pComMgr->GetCompartment(guid, &pCompartment);
+    if (hr == S_OK) {
       VARIANT var;
-      if (pCompartment->GetValue(&var) == S_OK) {
+      hr = pCompartment->GetValue(&var);
+      if (hr == S_OK) {
         if (var.vt == VT_I4)
           value = var.lVal;
         else
           hr = S_FALSE;
       }
     }
-    pCompartment->Release();
   }
   return hr;
 }
 
 HRESULT WeaselTSF::_SetCompartmentDWORD(const DWORD& value, const GUID guid) {
-  HRESULT hr = S_OK;
+  HRESULT hr = E_FAIL;
   com_ptr<ITfCompartmentMgr> pComMgr;
   if (_pThreadMgr->QueryInterface(&pComMgr) == S_OK) {
-    ITfCompartment* pCompartment;
-    if (pComMgr->GetCompartment(guid, &pCompartment) == S_OK) {
+    com_ptr<ITfCompartment> pCompartment;
+    hr = pComMgr->GetCompartment(guid, &pCompartment);
+    if (hr == S_OK) {
       VARIANT var;
       var.vt = VT_I4;
       var.lVal = value;
       hr = pCompartment->SetValue(_tfClientId, &var);
     }
-    pCompartment->Release();
   }
   return hr;
 }
@@ -219,15 +221,8 @@ BOOL WeaselTSF::_InitCompartment() {
   _pKeyboardCompartmentSink = new CCompartmentEventSink(callback);
   if (!_pKeyboardCompartmentSink)
     return FALSE;
-  DWORD hr = _pKeyboardCompartmentSink->_Advise(
-      (IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-
-  _pConvertionCompartmentSink = new CCompartmentEventSink(callback);
-  if (!_pConvertionCompartmentSink)
-    return FALSE;
-  hr = _pConvertionCompartmentSink->_Advise(
-      (IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
-  return SUCCEEDED(hr);
+  return SUCCEEDED(_pKeyboardCompartmentSink->_Advise(
+      (IUnknown*)_pThreadMgr, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE));
 }
 
 void WeaselTSF::_UninitCompartment() {
@@ -235,42 +230,45 @@ void WeaselTSF::_UninitCompartment() {
     _pKeyboardCompartmentSink->_Unadvise();
     _pKeyboardCompartmentSink = NULL;
   }
-  if (_pConvertionCompartmentSink) {
-    _pConvertionCompartmentSink->_Unadvise();
-    _pConvertionCompartmentSink = NULL;
-  }
 }
 
 HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
-  if (IsEqualGUID(guidCompartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)) {
-    if (_isToOpenClose) {
-      BOOL isOpen = _IsKeyboardOpen();
-      // clear composition when close keyboard
-      if (!isOpen)
-        _AbortComposition();
-      _EnableLanguageBar(isOpen);
-      _UpdateLanguageBar(_status);
-    } else {
-      _status.ascii_mode = !_status.ascii_mode;
-      _SetKeyboardOpen(true);
-      if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
-        _EnableLanguageBar(true);
-      _HandleLangBarMenuSelect(_status.ascii_mode
-                                   ? ID_WEASELTRAY_ENABLE_ASCII
-                                   : ID_WEASELTRAY_DISABLE_ASCII);
-      if (_pEditSessionContext)
-        _AbortComposition();
-      _UpdateLanguageBar(_status);
-    }
-  } else if (IsEqualGUID(guidCompartment,
-                         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
-    BOOL isOpen = _IsKeyboardOpen();
-    if (isOpen) {
-      weasel::ResponseParser parser(NULL, NULL, &_status, NULL,
-                                    &_cand->style());
-      bool ok = m_client.GetResponseData(std::ref(parser));
-      _UpdateLanguageBar(_status);
-    }
+  if (_reopeningKeyboard ||
+      !IsEqualGUID(guidCompartment, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE))
+    return S_OK;
+
+  DWORD open;
+  if (_GetCompartmentDWORD(open, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) != S_OK)
+    return S_OK;
+  if (_isToOpenClose) {
+    if (!open)
+      _AbortComposition();
+    _EnableLanguageBar(open);
+    _UpdateLanguageBar(_status);
+    return S_OK;
+  }
+  if (open)
+    return S_OK;
+
+  BOOL threadFocused = FALSE;
+  _pThreadMgr->IsThreadFocus(&threadFocused);
+  const bool explicitShortcut = (GetKeyState(VK_CONTROL) & 0x8000) &&
+                                (GetKeyState(VK_SPACE) & 0x8000);
+  if (threadFocused) {
+    _reopeningKeyboard = true;
+    _SetKeyboardOpen(TRUE);
+    _reopeningKeyboard = false;
+  }
+  if (weasel::tsf::ShouldToggleAsciiOnKeyboardClose(open, threadFocused,
+                                                   explicitShortcut)) {
+    DLOG(INFO) << "Switching ASCII mode on TSF keyboard close";
+    _status.ascii_mode = !_status.ascii_mode;
+    _HandleLangBarMenuSelect(_status.ascii_mode ? ID_WEASELTRAY_ENABLE_ASCII
+                                               : ID_WEASELTRAY_DISABLE_ASCII);
+    _AbortComposition();
+    if (_pLangBarButton && _pLangBarButton->IsLangBarDisabled())
+      _EnableLanguageBar(true);
+    _UpdateLanguageBar(_status);
   }
   return S_OK;
 }

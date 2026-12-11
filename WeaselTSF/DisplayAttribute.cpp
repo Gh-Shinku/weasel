@@ -3,13 +3,9 @@
 #include "WeaselTSF.h"
 
 void WeaselTSF::_ClearCompositionDisplayAttributes(TfEditCookie ec,
-                                                   _In_ ITfContext* pContext) {
-  ITfRange* pRangeComposition = nullptr;
+                                                   ITfContext* pContext,
+                                                   ITfRange* pRangeComposition) {
   ITfProperty* pDisplayAttributeProperty = nullptr;
-
-  if (FAILED(_pComposition->GetRange(&pRangeComposition))) {
-    return;
-  }
 
   if (SUCCEEDED(pContext->GetProperty(GUID_PROP_ATTRIBUTE,
                                       &pDisplayAttributeProperty))) {
@@ -17,8 +13,6 @@ void WeaselTSF::_ClearCompositionDisplayAttributes(TfEditCookie ec,
 
     pDisplayAttributeProperty->Release();
   }
-
-  pRangeComposition->Release();
 }
 
 BOOL WeaselTSF::_SetCompositionDisplayAttributes(TfEditCookie ec,

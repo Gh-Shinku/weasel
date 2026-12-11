@@ -17,6 +17,7 @@ class PipeChannelBase {
     std::unique_ptr<Stream> write_stream;
     HANDLE io_event;
     bool has_body;
+    bool has_response_body = false;
 
     ChannelContext(size_t bs)
         : buffer(std::make_unique<char[]>(bs)),
@@ -137,6 +138,7 @@ class PipeChannel : public PipeChannelBase {
   }
 
   _TyRes Transact(Msg& msg) {
+    _GetContext()->has_response_body = false;
     _Ensure();
     HANDLE* phandle = _GetPipeHandle();
     _Send(*phandle, msg);
@@ -158,12 +160,13 @@ class PipeChannel : public PipeChannelBase {
 
   template <typename _TyHandler>
   bool HandleResponseData(_TyHandler const& handler) {
-    if (!handler) {
+    auto ctx = _GetContext();
+    if (!handler || !ctx->has_response_body) {
       return false;
     }
 
     // Use whole buffer to receive data in client
-    return handler((LPWSTR)_GetContext()->buffer.get(),
+    return handler((LPWSTR)ctx->buffer.get(),
                    (UINT)(buff_size * sizeof(char) / sizeof(wchar_t)));
   }
 

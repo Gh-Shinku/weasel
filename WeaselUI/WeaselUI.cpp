@@ -104,14 +104,8 @@ void UI::Destroy(bool full) {
   }
 }
 bool UI::Create(HWND parent, bool preview_mode) {
-  if (pimpl_) {
-    pimpl_->panel.SetPreviewMode(preview_mode);
-    pimpl_->panel.Create(parent, preview_mode);
-    return true;
-  }
-  pimpl_ = std::make_unique<UIImpl>(*this);
   if (!pimpl_)
-    return false;
+    pimpl_ = std::make_unique<UIImpl>(*this);
   return pimpl_->panel.Create(parent, preview_mode);
 }
 bool UI::GetIsReposition() {

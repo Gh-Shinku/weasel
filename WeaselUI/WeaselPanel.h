@@ -30,7 +30,6 @@ class WeaselPanel {
   // release all resources associated with this panel (window + shared devices)
   void ReleaseAllResources();
   BOOL Create(HWND parent, bool preview_mode = false);
-  void SetPreviewMode(bool enabled) { m_preview_mode = enabled; }
   bool GetIsReposition() { return m_istorepos; }
 
   static const int AUTOREV_TIMER = 20241209;

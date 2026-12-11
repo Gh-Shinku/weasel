@@ -52,10 +52,9 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void UpdateInputPosition(RECT const& rc);
   void Destroy();
   void DestroyAll();
-  void StartUI();
+  void StartUI(ITfContext* pContext);
   void EndUI();
-
-  com_ptr<ITfContext> GetContextDocument();
+  void OnDocumentFocus(ITfDocumentMgr* pDocMgr);
   bool GetIsReposition() {
     if (_ui)
       return _ui->GetIsReposition();
@@ -66,8 +65,6 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   weasel::UIStyle& style();
 
  private:
-  // void _UpdateOwner();
-  HWND _GetActiveWnd();
   HRESULT _UpdateUIElement();
 
   // for CCandidateList::EndUI(), after ending composition ||
@@ -75,7 +72,6 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   void _DisposeUIWindow();
   // for CCandidateList::Destroy(), when inputing app exit
   void _DisposeUIWindowAll();
-  void _MakeUIWindow();
 
   std::unique_ptr<weasel::UI> _ui;
   DWORD _cRef;
@@ -87,7 +83,8 @@ class CCandidateList : public ITfIntegratableCandidateListUIElement,
   BOOL _pbShow;
   bool _uiStarted = false;
   weasel::UIStyle _style;
-  bool _ui_warmed_up = false;
-
   com_ptr<ITfContext> _pContextDocument;
+  com_ptr<ITfDocumentMgr> _pDocumentMgr;
+  HWND _contextWindow = nullptr;
+  bool _documentFocused = false;
 };

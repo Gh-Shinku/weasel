@@ -8,11 +8,23 @@ static weasel::KeyEvent prevKeyEvent;
 static BOOL prevfEaten = FALSE;
 static int keyCountToSimulate = 0;
 
+static bool IsCompositionKeyDown(WPARAM wParam, KeyInfo key) {
+  const UINT character =
+      MapVirtualKeyW(static_cast<UINT>(wParam), MAPVK_VK_TO_CHAR);
+  return !key.isKeyUp && !(GetKeyState(VK_CONTROL) & 0x8000) &&
+         !(GetKeyState(VK_MENU) & 0x8000) &&
+         ((character & 0x7fffffff) >= L' ' || wParam == VK_BACK);
+}
+
 void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
                                 WPARAM wParam,
                                 LPARAM lParam,
                                 BOOL* pfEaten) {
   *pfEaten = FALSE;
+  const auto keepCompositionKey = [&] {
+    return (_status.composing || _IsComposing()) &&
+           IsCompositionKeyDown(wParam, KeyInfo(lParam));
+  };
   // when _IsKeyboardDisabled don't eat the key,
   // when keyboard closable and keyboard closed, don't eat the key
   if ((_isToOpenClose && !_IsKeyboardOpen()) || _IsKeyboardDisabled()) {
@@ -24,9 +36,16 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
     return;
   }
 
-  // if server connection is Not OK, don't eat it.
   if (!_EnsureServerConnected()) {
+    // Let Windows handle shortcuts, but keep printable key-down events from
+    // entering the document in the middle of an unresolved composition.
+    *pfEaten = keepCompositionKey();
     return;
+  }
+  if (_resetEngineComposition) {
+    if (!m_client.ClearComposition())
+      return;
+    _resetEngineComposition = false;
   }
   weasel::KeyEvent ke;
   GetKeyboardState(_lpbKeyState);
@@ -64,8 +83,9 @@ void WeaselTSF::_ProcessKeyEvent(ITfContext* pContext,
 
     prevfEaten = *pfEaten;
     prevKeyEvent = ke;
-    if (sendKey)
-      _UpdateComposition(pContext, *pfEaten);
+    if (sendKey && !_UpdateComposition(pContext, *pfEaten) &&
+        keepCompositionKey())
+      *pfEaten = TRUE;
   }
 }
 

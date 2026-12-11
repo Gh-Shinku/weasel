@@ -140,7 +140,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   friend class CCandidateList;
   friend class CUpdateCompositionEditSession;
 
-  void _UpdateComposition(ITfContext* pContext, BOOL keyEaten = FALSE);
+  bool _UpdateComposition(ITfContext* pContext, BOOL keyEaten = FALSE);
   bool _StartComposition(TfEditCookie ec, ITfContext* pContext);
   void _ApplyCompositionResponse(TfEditCookie ec,
                                  ITfContext* pContext,
@@ -182,7 +182,6 @@ class WeaselTSF : public ITfTextInputProcessorEx,
   void _UninitCompartment();
   HRESULT _HandleCompartment(REFGUID guidCompartment);
 
-  void _Reconnect();
   std::wstring _GetRootDir();
 
   bool isImmersive() const {
@@ -200,6 +199,8 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   com_ptr<ITfContext> _pEditSessionContext;
   com_ptr<ITfContext> _pCompositionContext;
+  std::wstring _inlinePreedit;
+  bool _resetEngineComposition = false;
   unsigned _focusGeneration = 0;
   unsigned _pendingCompositionEdits = 0;
 

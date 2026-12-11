@@ -12,7 +12,7 @@ class ClientImpl {
   bool Connect(ServerLauncher const& launcher);
   void Disconnect();
   void ShutdownServer();
-  void StartSession();
+  bool StartSession();
   void EndSession();
   void StartMaintenance();
   void EndMaintenance();

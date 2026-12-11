@@ -212,7 +212,7 @@ class PipeChannel : public PipeChannelBase {
 
   _TyRes _ReceiveResponse() {
     HANDLE* phandle = _GetPipeHandle();
-    _TyRes result;
+    _TyRes result{};
     _Receive(*phandle, &result, sizeof(result));
     return result;
   }

@@ -76,8 +76,13 @@ bool ClientImpl::ClearComposition() {
   if (!_Active())
     return false;
 
-  LRESULT ret = _SendMessage(WEASEL_IPC_CLEAR_COMPOSITION, 0, session_id);
-  return ret != 0;
+  try {
+    PipeMessage req{WEASEL_IPC_CLEAR_COMPOSITION, 0, session_id};
+    channel.Transact(req);
+    return true;
+  } catch (DWORD) {
+    return false;
+  }
 }
 
 bool ClientImpl::SelectCandidateOnCurrentPage(size_t index) {
@@ -142,13 +147,15 @@ void ClientImpl::TrayCommand(UINT menuId) {
   _SendMessage(WEASEL_IPC_TRAY_COMMAND, menuId, session_id);
 }
 
-void ClientImpl::StartSession() {
-  if (_Active() && Echo())
-    return;
-
+bool ClientImpl::StartSession() {
+  if (session_id && Echo())
+    return true;
+  if (session_id)
+    return false;
   _WriteClientInfo();
   UINT ret = _SendMessage(WEASEL_IPC_START_SESSION, 0, 0);
   session_id = ret;
+  return session_id != 0;
 }
 
 void ClientImpl::EndSession() {
@@ -167,11 +174,24 @@ void ClientImpl::EndMaintenance() {
 }
 
 bool ClientImpl::Echo() {
-  if (!_Active())
+  if (!session_id)
     return false;
 
-  UINT serverEcho = _SendMessage(WEASEL_IPC_ECHO, 0, session_id);
-  return (serverEcho == session_id);
+  // Pipe transport may have timed out while the server's Rime session is
+  // still alive. Echo can reconnect the pipe and validate the same session.
+  PipeMessage request{WEASEL_IPC_ECHO, 0, session_id};
+  DWORD serverEcho;
+  try {
+    serverEcho = channel.Transact(request);
+  } catch (DWORD) {
+    return false;
+  }
+  // Keep the session across transport errors. Discard it only after the
+  // server has replied that this session no longer exists.
+  if (serverEcho == session_id)
+    return true;
+  session_id = 0;
+  return false;
 }
 
 bool ClientImpl::GetResponseData(ResponseHandler const& handler) {
@@ -256,8 +276,8 @@ void Client::FocusOut() {
   m_pImpl->FocusOut();
 }
 
-void Client::StartSession() {
-  m_pImpl->StartSession();
+bool Client::StartSession() {
+  return m_pImpl->StartSession();
 }
 
 void Client::EndSession() {

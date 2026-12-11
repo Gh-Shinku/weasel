@@ -54,9 +54,9 @@ class CUpdateCompositionEditSession : public CEditSession {
   weasel::Config config;
 };
 
-void WeaselTSF::_UpdateComposition(ITfContext* pContext, BOOL keyEaten) {
+bool WeaselTSF::_UpdateComposition(ITfContext* pContext, BOOL keyEaten) {
   if (!pContext)
-    return;
+    return false;
 
   com_ptr<CUpdateCompositionEditSession> edit;
   edit.Attach(new CUpdateCompositionEditSession(this, pContext));
@@ -64,17 +64,21 @@ void WeaselTSF::_UpdateComposition(ITfContext* pContext, BOOL keyEaten) {
   // the write lock. Parse it now and give the edit session its own snapshot.
   weasel::ResponseParser parser(&edit->commit, &edit->context, &edit->status,
                                 &edit->config, &_cand->style());
-  if (!m_client.GetResponseData(std::ref(parser)))
-    return;
+  if (!m_client.GetResponseData(std::ref(parser))) {
+    _serverConnected = false;
+    _lastEchoTick = 0;
+    return false;
+  }
   if (!keyEaten && !_IsComposing() && !_status.composing &&
       !edit->status.composing && edit->commit.empty() &&
       _pendingCompositionEdits == 0) {
     _status = edit->status;
     _committed = FALSE;
     _UpdateLanguageBar(_status);
-    return;
+    return true;
   }
 
   _pEditSessionContext = pContext;
   edit->Request(_tfClientId);
+  return true;
 }

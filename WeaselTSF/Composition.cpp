@@ -3,6 +3,7 @@
 #include "EditSession.h"
 #include "CandidateList.h"
 #include "PreeditRange.h"
+#include <WeaselInputTrace.h>
 #include <utility>
 
 namespace {
@@ -163,14 +164,19 @@ bool WeaselTSF::_EndInlinePreedit(TfEditCookie ec, ITfContext* context) {
 bool WeaselTSF::_UpdateInlinePreedit(TfEditCookie ec,
                                      ITfContext* context,
                                      const weasel::Text& preedit) {
-  if (!_pComposition && !_StartComposition(ec, context))
+  if (!_pComposition && !_StartComposition(ec, context)) {
+    WEASEL_INPUT_TRACE("PreeditFailure", TraceLoggingString("start", "Stage"));
     return false;
+  }
 
   auto composition = _pComposition;
   com_ptr<ITfRange> writtenRange;
   if (composition->GetRange(&writtenRange) != S_OK || !writtenRange ||
-      !weasel::tsf::RangeMatchesPreedit(ec, writtenRange, _inlinePreedit))
+      !weasel::tsf::RangeMatchesPreedit(ec, writtenRange, _inlinePreedit)) {
+    WEASEL_INPUT_TRACE("PreeditFailure",
+                       TraceLoggingString("old-range", "Stage"));
     return false;
+  }
 
   LONG originalStart = -1;
   if (_inlinePreedit != preedit.str) {
@@ -183,11 +189,18 @@ bool WeaselTSF::_UpdateInlinePreedit(TfEditCookie ec,
     // Keep the boundary of our actual write across insertions at either end.
     // The host's composing range has its own gravity and is checked separately.
     if (writtenRange->SetGravity(ec, TF_GRAVITY_BACKWARD, TF_GRAVITY_FORWARD) !=
-        S_OK)
+        S_OK) {
+      WEASEL_INPUT_TRACE("PreeditFailure",
+                         TraceLoggingString("gravity", "Stage"));
       return false;
+    }
     auto previous = std::exchange(_inlinePreedit, preedit.str);
-    if (writtenRange->SetText(ec, 0, preedit.str.c_str(),
-                              static_cast<LONG>(preedit.str.size())) != S_OK) {
+    const HRESULT hr = writtenRange->SetText(
+        ec, 0, preedit.str.c_str(), static_cast<LONG>(preedit.str.size()));
+    if (hr != S_OK) {
+      WEASEL_INPUT_TRACE("PreeditFailure",
+                         TraceLoggingString("write", "Stage"),
+                         TraceLoggingHResult(hr, "Result"));
       if (_IsCurrentComposition(composition))
         _inlinePreedit = std::move(previous);
       return false;
@@ -198,6 +211,9 @@ bool WeaselTSF::_UpdateInlinePreedit(TfEditCookie ec,
     return false;
   if (!weasel::tsf::SyncPreeditRange(ec, composition, writtenRange, preedit.str,
                                      originalStart, &fullRange)) {
+    WEASEL_INPUT_TRACE("PreeditFailure",
+                       TraceLoggingString("verify-range", "Stage"),
+                       TraceLoggingUInt64(preedit.str.size(), "PreeditUnits"));
     // An incomplete composing span may still leave a verified write range.
     // Remove only that exact temporary text before switching to floating UI.
     if (!_IsCurrentComposition(composition) ||
@@ -213,8 +229,11 @@ bool WeaselTSF::_UpdateInlinePreedit(TfEditCookie ec,
   if (!_IsCurrentComposition(composition) ||
       !_SetCompositionDisplayAttributes(ec, context, fullRange) ||
       !_IsCurrentComposition(composition) ||
-      !weasel::tsf::SetPreeditCaret(ec, context, fullRange, preedit))
+      !weasel::tsf::SetPreeditCaret(ec, context, fullRange, preedit)) {
+    WEASEL_INPUT_TRACE("PreeditFailure",
+                       TraceLoggingString("attributes-or-caret", "Stage"));
     return false;
+  }
   return _IsCurrentComposition(composition);
 }
 
@@ -300,6 +319,10 @@ void WeaselTSF::_ApplyCompositionResponse(TfEditCookie ec,
     DLOG(INFO) << "Host could not maintain the inline preedit range";
     _useFloatingPreedit = true;
     inlinePreedit = false;
+    WEASEL_INPUT_TRACE("FloatingPreedit",
+                       TraceLoggingUInt64(context.preedit.str.size(),
+                                          "PreeditUnits"),
+                       TraceLoggingUInt32(_focusGeneration, "Generation"));
   }
   if (generation != _focusGeneration)
     return;
@@ -372,6 +395,10 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
   if (!_IsCurrentComposition(pComposition))
     return S_OK;
 
+  WEASEL_INPUT_TRACE("HostTerminatedComposition",
+                     TraceLoggingUInt64(_inlinePreedit.size(), "PreeditUnits"),
+                     TraceLoggingBool(_status.composing, "RimeComposing"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   com_ptr<ITfContext> context = _pCompositionContext;
   std::wstring preedit = std::move(_inlinePreedit);
   _FinalizeComposition();
@@ -396,6 +423,9 @@ STDMETHODIMP WeaselTSF::OnCompositionTerminated(TfEditCookie ecWrite,
 }
 
 void WeaselTSF::_InvalidateComposition(bool clear) {
+  WEASEL_INPUT_TRACE("CompositionInvalidated",
+                     TraceLoggingBool(clear, "Clear"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   // Drop queued edits and clear Rime before the next key. This can run in a
   // host callback that already holds the document lock.
   ++_focusGeneration;
@@ -405,6 +435,7 @@ void WeaselTSF::_InvalidateComposition(bool clear) {
   _useFloatingPreedit = false;
   _fTestKeyDownPending = _fTestKeyUpPending = FALSE;
   _hasLastInputRect = false;
+  _lastResponseHadCandidates = false;
   _pEditSessionContext.Release();
   _EndComposition(clear);
   DLOG(INFO) << "Invalidated TSF composition and queued updates";
@@ -414,9 +445,15 @@ void WeaselTSF::_AbortComposition(bool clear) {
   const bool composing = _IsComposing() || _status.composing ||
                          _pendingCompositionEdits != 0 ||
                          _resetEngineComposition;
+  if (composing) {
+    WEASEL_INPUT_TRACE("CompositionAborted",
+                       TraceLoggingBool(clear, "Clear"),
+                       TraceLoggingUInt32(_focusGeneration, "Generation"));
+  }
   ++_focusGeneration;
   _pendingCompositionEdits = 0;
   _hasLastInputRect = false;
+  _lastResponseHadCandidates = false;
   _fTestKeyDownPending = _fTestKeyUpPending = FALSE;
   _status.composing = false;
   _useFloatingPreedit = false;

@@ -4,6 +4,7 @@
 #include <resource.h>
 #include <functional>
 #include "KeyboardOpenPolicy.h"
+#include <WeaselInputTrace.h>
 #include "LanguageBar.h"
 
 STDMETHODIMP CCompartmentEventSink::QueryInterface(REFIID riid,
@@ -240,6 +241,11 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
   DWORD open;
   if (_GetCompartmentDWORD(open, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) != S_OK)
     return S_OK;
+  WEASEL_INPUT_TRACE("KeyboardOpenClose",
+                     TraceLoggingBool(open, "Open"),
+                     TraceLoggingBool(_isToOpenClose, "ControlsKeyboard"),
+                     TraceLoggingBool(_status.composing, "Composing"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   if (_isToOpenClose) {
     if (!open)
       _AbortComposition();
@@ -261,6 +267,8 @@ HRESULT WeaselTSF::_HandleCompartment(REFGUID guidCompartment) {
   }
   if (weasel::tsf::ShouldToggleAsciiOnKeyboardClose(open, threadFocused,
                                                    explicitShortcut)) {
+    WEASEL_INPUT_TRACE("AsciiModeShortcut",
+                       TraceLoggingBool(!_status.ascii_mode, "Ascii"));
     DLOG(INFO) << "Switching ASCII mode on TSF keyboard close";
     _status.ascii_mode = !_status.ascii_mode;
     _HandleLangBarMenuSelect(_status.ascii_mode ? ID_WEASELTRAY_ENABLE_ASCII

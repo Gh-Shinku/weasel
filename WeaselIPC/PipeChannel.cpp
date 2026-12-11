@@ -1,6 +1,12 @@
 #include "stdafx.h"
 
 #include <PipeChannel.h>
+#include <WeaselInputTrace.h>
+
+TRACELOGGING_DEFINE_PROVIDER(g_weaselInputTrace,
+                             "Weasel.Input",
+                             (0x59d20bba, 0x67de, 0x4c1b, 0xa8, 0x79, 0xe2,
+                              0x04, 0x6f, 0xc2, 0x0b, 0xb1));
 
 using namespace weasel;
 using namespace std;
@@ -97,6 +103,9 @@ size_t PipeChannelBase::_WritePipe(HANDLE pipe, size_t s, char* b) {
       }
       DWORD wait = ::WaitForSingleObject(ov.hEvent, kClientIoTimeoutMs);
       if (wait != WAIT_OBJECT_0) {
+        WEASEL_INPUT_TRACE("PipeWaitExpired",
+                           TraceLoggingString("write", "Phase"),
+                           TraceLoggingUInt32(wait, "WaitResult"));
         ::CancelIoEx(pipe, &ov);
         DWORD dummy = 0;
         ::GetOverlappedResult(pipe, &ov, &dummy, TRUE);
@@ -151,6 +160,9 @@ void PipeChannelBase::_Receive(HANDLE pipe, LPVOID msg, size_t rec_len) {
       return err;
     DWORD wait = ::WaitForSingleObject(ov.hEvent, kClientIoTimeoutMs);
     if (wait != WAIT_OBJECT_0) {
+      WEASEL_INPUT_TRACE("PipeWaitExpired",
+                         TraceLoggingString("read", "Phase"),
+                         TraceLoggingUInt32(wait, "WaitResult"));
       ::CancelIoEx(pipe, &ov);
       DWORD dummy = 0;
       ::GetOverlappedResult(pipe, &ov, &dummy, TRUE);

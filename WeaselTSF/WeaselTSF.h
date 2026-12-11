@@ -229,6 +229,7 @@ class WeaselTSF : public ITfTextInputProcessorEx,
 
   /* IME status */
   weasel::Status _status;
+  bool _lastResponseHadCandidates = false;
 
   // guidatom for the display attibute.
   TfGuidAtom _gaDisplayAttributeInput;

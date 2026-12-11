@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "WeaselTSF.h"
 #include "CandidateList.h"
+#include <WeaselInputTrace.h>
 
 STDMETHODIMP WeaselTSF::OnInitDocumentMgr(ITfDocumentMgr* pDocMgr) {
   return S_OK;
@@ -12,6 +13,9 @@ STDMETHODIMP WeaselTSF::OnUninitDocumentMgr(ITfDocumentMgr* pDocMgr) {
 
 STDMETHODIMP WeaselTSF::OnSetFocus(ITfDocumentMgr* pDocMgrFocus,
                                    ITfDocumentMgr* pDocMgrPrevFocus) {
+  WEASEL_INPUT_TRACE("DocumentFocus",
+                     TraceLoggingBool(pDocMgrFocus != nullptr, "Focused"),
+                     TraceLoggingUInt32(_focusGeneration, "Generation"));
   _InitTextEditSink(pDocMgrFocus);
   com_ptr<ITfContext> context;
   if (pDocMgrFocus)

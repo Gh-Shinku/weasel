@@ -2,6 +2,7 @@
 
 #include "WeaselTSF.h"
 #include "CandidateList.h"
+#include <WeaselInputTrace.h>
 #include <KeyEvent.h>
 #include <math.h>
 
@@ -79,6 +80,17 @@ STDMETHODIMP CCandidateList::Show(BOOL showCandidateWindow) {
   if (show && !_tsf->isImmersive()) {
     const HWND foreground = ::GetForegroundWindow();
     show = foreground && ::GetAncestor(_contextWindow, GA_ROOT) == foreground;
+  }
+  if (TraceLoggingProviderEnabled(g_weaselInputTrace, 0, 0) &&
+      show != !!_ui->IsShown()) {
+    WEASEL_INPUT_TRACE(
+        "CandidateVisibility", TraceLoggingBool(show, "Show"),
+        TraceLoggingBool(showCandidateWindow, "Requested"),
+        TraceLoggingBool(_uiStarted, "UiElementActive"),
+        TraceLoggingBool(_pbShow, "HostAllowsWindow"),
+        TraceLoggingBool(_documentFocused, "DocumentFocused"),
+        TraceLoggingBool(_ui->status().composing, "Composing"),
+        TraceLoggingUInt64(_ui->ctx().cinfo.candies.size(), "Candidates"));
   }
   if (show)
     _ui->Show();
@@ -330,6 +342,11 @@ void CCandidateList::EndUI() {
   _contextWindow = nullptr;
   _pDocumentMgr.Release();
   _pContextDocument.Release();
+  if (TraceLoggingProviderEnabled(g_weaselInputTrace, 0, 0) && _ui->IsShown()) {
+    WEASEL_INPUT_TRACE("CandidateVisibility",
+                       TraceLoggingBool(false, "Show"),
+                       TraceLoggingString("EndUI", "Reason"));
+  }
   _ui->Hide();
   if (!wasStarted)
     return;

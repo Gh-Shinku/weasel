@@ -9,6 +9,7 @@
 #include <WeaselUI.h>
 #include <RimeWithWeasel.h>
 #include <WeaselUtility.h>
+#include <WeaselInputTrace.h>
 #include <winsparkle.h>
 #include <functional>
 #include <ShellScalingApi.h>
@@ -18,11 +19,20 @@
 #pragma comment(lib, "Shcore.lib")
 CAppModule _Module;
 
+namespace {
+class InputTraceRegistration {
+ public:
+  InputTraceRegistration() { TraceLoggingRegister(g_weaselInputTrace); }
+  ~InputTraceRegistration() { TraceLoggingUnregister(g_weaselInputTrace); }
+};
+}  // namespace
+
 int WINAPI _tWinMain(HINSTANCE hInstance,
                      HINSTANCE /*hPrevInstance*/,
                      LPTSTR lpstrCmdLine,
                      int nCmdShow) {
   LoadWeaselLogLevelFromRegistry();
+  InputTraceRegistration inputTrace;
   LANGID langId = get_language_id();
   SetThreadUILanguage(langId);
   SetThreadLocale(langId);

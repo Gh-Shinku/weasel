@@ -2,6 +2,7 @@
 #include <RimeWithWeasel.h>
 #include <StringAlgorithm.hpp>
 #include <WeaselConstants.h>
+#include <WeaselInputTrace.h>
 #include <WeaselStyleColor.h>
 #include <WeaselUtility.h>
 
@@ -268,7 +269,10 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
   if (m_disabled)
     return FALSE;
   const bool trace_timing = IsWeaselLogEnabled();
-  const ULONGLONG t0 = trace_timing ? GetTickCount64() : 0;
+  const bool trace_input =
+      TraceLoggingProviderEnabled(g_weaselInputTrace, 0, 0);
+  const bool measure = trace_input || trace_timing;
+  const ULONGLONG t0 = measure ? GetTickCount64() : 0;
   RimeSessionId session_id = to_session_id(ipc_id);
   Bool handled = rime_api->process_key(session_id, keyEvent.keycode,
                                        expand_ibus_modifier(keyEvent.mask));
@@ -286,16 +290,24 @@ BOOL RimeWithWeaselHandler::ProcessKeyEvent(KeyEvent keyEvent,
       rime_api->set_option(session_id, "ascii_mode", True);
     }
   }
-  const ULONGLONG t1 = trace_timing ? GetTickCount64() : 0;
+  const ULONGLONG t1 = measure ? GetTickCount64() : 0;
   weasel::Status prefetched_status;
   std::string prefetched_schema_id;
   _Respond(ipc_id, eat, &prefetched_status, &prefetched_schema_id);
-  const ULONGLONG t2 = trace_timing ? GetTickCount64() : 0;
+  const ULONGLONG t2 = measure ? GetTickCount64() : 0;
   _UpdateUI(ipc_id, &prefetched_status, &prefetched_schema_id);
-  if (trace_timing) {
+  if (measure) {
     const ULONGLONG t3 = GetTickCount64();
     const ULONGLONG total = t3 - t0;
-    if (total >= 30) {
+    if (trace_input && total >= 25) {
+      WEASEL_INPUT_TRACE(
+          "SlowServerKey", TraceLoggingUInt32(ipc_id, "Session"),
+          TraceLoggingUInt64(total, "ElapsedMs"),
+          TraceLoggingUInt64(t1 - t0, "RimeMs"),
+          TraceLoggingUInt64(t2 - t1, "ResponseMs"),
+          TraceLoggingUInt64(t3 - t2, "UiMs"));
+    }
+    if (trace_timing && total >= 30) {
       DLOG(WARNING) << "Slow ProcessKeyEvent (" << total
                     << "ms): rime=" << (t1 - t0) << "ms, respond=" << (t2 - t1)
                     << "ms, ui=" << (t3 - t2) << "ms";
@@ -821,6 +833,13 @@ bool RimeWithWeaselHandler::_Respond(WeaselSessionId ipc_id,
   RIME_STRUCT(RimeStatus, status);
   static const std::wstring Bool_wstring[] = {L"0", L"1"};
   if (rime_api->get_status(session_id, &status)) {
+    if (session_status.status.is_ascii_mode != status.is_ascii_mode ||
+        session_status.status.is_composing != status.is_composing) {
+      WEASEL_INPUT_TRACE("RimeStatusChanged",
+                         TraceLoggingUInt32(ipc_id, "Session"),
+                         TraceLoggingBool(status.is_ascii_mode, "Ascii"),
+                         TraceLoggingBool(status.is_composing, "Composing"));
+    }
     is_composing = !!status.is_composing;
     actions.push_back("status");
     body.append(L"status.ascii_mode=")
